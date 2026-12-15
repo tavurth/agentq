@@ -34,7 +34,9 @@ pub struct Claims {
 /// A path as the claims keep it.
 pub fn normalize(path: &str, root: &Path) -> String {
     let root = root.to_string_lossy();
-    let p = path.strip_prefix(root.as_ref()).unwrap_or(path);
+    // By whole components: a sibling folder that shares the root's name as a
+    // prefix (`/repo-utils` beside `/repo`) is not inside it.
+    let p = path.strip_prefix(root.as_ref()).filter(|rest| rest.is_empty() || rest.starts_with('/')).unwrap_or(path);
     let p = p.trim_start_matches('/').trim_start_matches("./").trim_end_matches('/');
     p.to_string()
 }

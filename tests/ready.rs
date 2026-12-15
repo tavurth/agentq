@@ -33,6 +33,8 @@ fn claims_overlap_by_whole_components_and_the_deepest_owns_a_file() {
     assert_eq!(c.conflicts().len(), 1);
     assert!(c.claims.iter().all(|x| x.ready), "a claim is ready until its agent says unready");
     assert_eq!(normalize("/r/crates/a/", std::path::Path::new("/r")), "crates/a");
+    assert_eq!(normalize("/r", std::path::Path::new("/r")), "");
+    assert_eq!(normalize("/r2/src/x.rs", std::path::Path::new("/r")), "r2/src/x.rs", "a sibling is not under the root");
     c.release("DEV", &[]);
     assert_eq!(c.claims.len(), 1);
 }
