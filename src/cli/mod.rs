@@ -1,6 +1,8 @@
 //! The commands agents type: submit, wait, result, log, cancel, hold, go.
 //! Claims and readiness are in `cli_claims`.
 
+pub mod claims;
+
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::time::Duration;
@@ -115,7 +117,7 @@ pub fn submit(
     if first.contains(&job.agent) {
         out.push_str("\npriority: yours, from the owner: it starts before other agents' queued jobs");
     }
-    out.push_str(&crate::stale::notices_for(store, &job.agent));
+    out.push_str(&crate::claims::stale::notices_for(store, &job.agent));
     out.push_str(&crate::owner::notices_for(store, &job.agent));
     if let Some(h) = &k.hint {
         out.push_str(&format!("\nhint: {h}"));

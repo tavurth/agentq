@@ -1,6 +1,8 @@
 //! Who works where, whether their files are whole, and when they expect
 //! to ask for their next job.
 
+pub mod stale;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 

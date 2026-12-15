@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::cli::claims as cli_claims;
 use crate::config::Rules;
 use crate::exec::RealExec;
 use crate::extension::{Cx, Extension};
@@ -13,7 +14,7 @@ use crate::owner::requests::{Request, Requests};
 use crate::owner::Gate;
 use crate::runner::{Runner, Served};
 use crate::store::{now, Store};
-use crate::{board, cli, cli_claims};
+use crate::{board, cli};
 
 pub struct Setup {
     /// The project's root: paths in claims and the config are from here.
@@ -244,7 +245,7 @@ pub fn dispatch(
         "notices" => {
             let who = cli::agent(&mut args)?;
             let text = crate::readiness::take_notices(store, &who)
-                + crate::stale::notices_for(store, &who).trim_start()
+                + crate::claims::stale::notices_for(store, &who).trim_start()
                 + crate::owner::notices_for(store, &who).trim_start();
             ok(if text.is_empty() { format!("no notices for {who}") } else { text })
         }
@@ -261,7 +262,9 @@ pub fn dispatch(
         "release" => ok(cli_claims::release(store, root, args)?),
         "ready" => ok(cli_claims::ready(store, root, args, true)?),
         "unready" => ok(cli_claims::ready(store, root, args, false)?),
-        "claims" if args.iter().any(|a| a == "--stale") => ok(crate::stale::report(store, root, &rules.claims, now())),
+        "claims" if args.iter().any(|a| a == "--stale") => {
+            ok(crate::claims::stale::report(store, root, &rules.claims, now()))
+        }
         "claims" => ok(cli_claims::list(store)),
         "fingerprint" => ok(cli_claims::show_fingerprint(store, rules, root, ticket(&args)?)?),
         _ => {

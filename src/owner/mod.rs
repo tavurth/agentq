@@ -367,7 +367,7 @@ pub fn decide(
 
 fn notify(store: &Store, agent: &str, line: &str) {
     let _ = std::fs::create_dir_all(store.path("notices"));
-    crate::run_cargo::append(&store.path(&format!("notices/{agent}.owner")), &format!("{line}\n"));
+    crate::store::append(&store.path(&format!("notices/{agent}.owner")), &format!("{line}\n"));
 }
 
 /// The agent's decided requests not yet told, as lines to append; cleared as read.
@@ -399,7 +399,7 @@ pub fn set_dialog(store: &Store, state: Option<&str>) {
 /// The line under waiting requests saying who will ask the owner.
 fn dialog_line(store: &Store) -> Option<String> {
     let state = std::fs::read_to_string(store.path(DIALOG)).ok()?;
-    crate::serve::running(store)?;
+    crate::runner::serve::running(store)?;
     Some(match state.as_str() {
         "ok" => "  the runner puts each to the owner's dialog in turn".into(),
         why => format!(

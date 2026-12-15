@@ -6,6 +6,8 @@
 //! a real `cargo check` before a build (`check_gate`). A changed file is
 //! one git reports changed or new.
 
+pub mod check;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -180,7 +182,7 @@ pub fn notify(store: &Store, blocks: &[Block]) {
             continue;
         }
         let who = b.owner.clone().unwrap_or_else(|| "unclaimed".into());
-        crate::run_cargo::append(&store.path(&format!("notices/{who}")), &format!("{}: {}\n", b.path, b.why));
+        crate::store::append(&store.path(&format!("notices/{who}")), &format!("{}: {}\n", b.path, b.why));
     }
     let _ = write_json(&seen_path, &blocks.to_vec());
 }

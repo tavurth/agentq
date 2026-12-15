@@ -6,14 +6,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::attribute;
+use crate::cargo::attribute;
 use crate::claims::Claims;
 use crate::exec::{Exit, RunSpec};
 use crate::fingerprint;
 use crate::job::{Job, Status};
-use crate::run_cargo::append;
-use crate::run_job::{changed_since_built, link_pngs, run_args, send_back};
+use crate::runner::job::{changed_since_built, link_pngs, run_args, send_back};
 use crate::runner::{binary_state, Runner};
+use crate::store::append;
 
 /// One ask's part of the process's output.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,7 +100,7 @@ pub fn run(r: &Runner, batch: &str, tickets: &[String], notes: &[String]) {
         .collect();
     if members.len() < 2 {
         if let Some(j) = members.first() {
-            crate::run_job::run(r, &j.ticket, notes);
+            crate::runner::job::run(r, &j.ticket, notes);
         }
         return;
     }

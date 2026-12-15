@@ -8,11 +8,11 @@ mod common;
 use std::fs;
 use std::time::{Duration, SystemTime};
 
+use agentq::claims::stale::{self, last_touch};
 use agentq::claims::{Claims, Plan};
 use agentq::config::ClaimRules;
 use agentq::exec::Exit;
 use agentq::job::Status;
-use agentq::stale::{self, last_touch};
 use agentq::store::now;
 use common::*;
 

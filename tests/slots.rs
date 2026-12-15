@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use agentq::exec::{Exit, RunSpec};
 use agentq::job::Status;
-use agentq::slots::{allowed, in_slots};
+use agentq::runner::slots::{allowed, in_slots};
 use common::*;
 
 /// Runs `f` on 12 items with `n` slots: how many ran, and the most at once.

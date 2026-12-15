@@ -3,7 +3,7 @@
 
 mod common;
 
-use agentq::cargo_args;
+use agentq::cargo::args as cargo_args;
 use agentq::claims::Claims;
 use agentq::estimate::{self, parse_duration};
 use agentq::job::{Job, Status};

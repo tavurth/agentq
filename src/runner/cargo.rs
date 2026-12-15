@@ -7,14 +7,14 @@
 
 use std::fs;
 
-use crate::attribute::{self, Diag};
-use crate::cargo_args;
-use crate::cargo_json::{self, Output};
+use crate::cargo::args as cargo_args;
+use crate::cargo::attribute::{self, Diag};
+use crate::cargo::json::{self as cargo_json, Output};
 use crate::claims::Claims;
 use crate::exec::{Exit, RunSpec};
 use crate::job::Status;
 use crate::runner::Runner;
-use crate::store::now;
+use crate::store::append;
 
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -61,14 +61,14 @@ pub fn run(
     let who: Vec<String> = jobs.iter().map(|j| format!("{} {}", j.ticket, j.agent)).collect();
     let _ = fs::write(&build_log, format!("== batch {batch}: {} (for {})\n", spec.line(), who.join(", ")));
     let known = if exact && sub == "build" { known_binaries(r, packages, shape) } else { Vec::new() };
-    let pre = crate::run_build::snapshots(r, &r.graph(), &known);
+    let pre = crate::runner::build::snapshots(r, &r.graph(), &known);
     let exit = r.exec.run(&spec);
     let graph = r.graph();
     let out = match exact {
         true => cargo_json::parse(&fs::read_to_string(&json).unwrap_or_default(), &r.root, &graph),
         false => Output::default(),
     };
-    let recorded = crate::run_build::record(r, &graph, &out, batch, &known, &pre, "recorded");
+    let recorded = crate::runner::build::record(r, &graph, &out, batch, &known, &pre, "recorded");
     let mut build_text = fs::read_to_string(&build_log).unwrap_or_default();
     if exact {
         build_text.push_str(&out.diagnostics_section());
@@ -128,9 +128,9 @@ pub fn run(
         }
         r.finish(&job.ticket, &Exit::Code(0), own);
     }
-    let slots = crate::slots::allowed(&r.rules, &r.store.jobs()).min(to_test.len().max(1));
+    let slots = crate::runner::slots::allowed(&r.rules, &r.store.jobs()).min(to_test.len().max(1));
     let beside = (slots > 1).then(|| format!("test binaries run beside other requesters', {slots} at a time"));
-    crate::slots::in_slots(to_test, slots, |(ticket, req, mut own)| {
+    crate::runner::slots::in_slots(to_test, slots, |(ticket, req, mut own)| {
         own.extend(beside.clone());
         let exit = run_tests(r, &ticket, &req, &out, &mut own);
         r.finish(&ticket, &exit, own);
@@ -247,16 +247,4 @@ fn test_env(r: &Runner, name: &str, dir: &str, version: &str) -> Vec<(String, St
         ("CARGO_PKG_VERSION".into(), version.into()),
         ("CARGO".into(), "cargo".into()),
     ]
-}
-
-pub fn append(path: &std::path::Path, text: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = f.write_all(text.as_bytes());
-    }
-}
-
-/// Seconds since a time, for notes.
-pub fn since(t: f64) -> u64 {
-    (now() - t).max(0.0) as u64
 }

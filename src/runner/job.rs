@@ -5,14 +5,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::attribute;
+use crate::cargo::attribute;
 use crate::claims::Claims;
 use crate::config::{Kind, Mode};
 use crate::exec::RunSpec;
 use crate::fingerprint;
 use crate::job::{Job, Status};
-use crate::run_cargo::append;
 use crate::runner::{binary_state, Runner};
+use crate::store::append;
 
 /// The arguments a run gets: the queue's timed flag taken out, the
 /// kind's `untimed_args` added unless timed or the request already carries

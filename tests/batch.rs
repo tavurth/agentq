@@ -13,7 +13,7 @@ use agentq::config::{BatchRule, Rules};
 use agentq::exec::{Exit, RunSpec};
 use agentq::fingerprint;
 use agentq::job::Status;
-use agentq::run_batch::{asks_file, pngs_named, split, Section};
+use agentq::runner::batch::{asks_file, pngs_named, split, Section};
 use agentq::store::now;
 use common::*;
 
@@ -130,7 +130,7 @@ fn a_build_that_saw_its_sources_move_is_checked_again_once() {
     assert!(j.notes.iter().any(|n| n.contains("files changed while")), "{:?}", j.notes);
     assert_eq!(cargo_calls(&calls), 2);
     // Sent back once already: it runs on what it has, and says so.
-    assert!(!agentq::run_job::send_back(&r, &t, "moved again"));
+    assert!(!agentq::runner::job::send_back(&r, &t, "moved again"));
     assert!(job(&r, &t).notes.iter().any(|n| n.contains("already sent back once")));
 }
 

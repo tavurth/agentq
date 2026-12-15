@@ -9,7 +9,9 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-pub use crate::kind::{BatchRule, Binary, Kind, Mode};
+pub mod kind;
+
+pub use kind::{BatchRule, Binary, Kind, Mode};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

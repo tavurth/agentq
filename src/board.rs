@@ -53,7 +53,7 @@ pub fn render(store: &Store, rules: &Rules, exts: &[Box<dyn Extension>], now: f6
         let _ = writeln!(s, "{line}");
     }
     claims_section(&mut s, &Claims::load(store), now);
-    crate::stale::board_section(&mut s, store, now);
+    crate::claims::stale::board_section(&mut s, store, now);
     crate::owner::board_section(&mut s, store, now);
     let jobs = store.jobs();
     let timings = store.timings();

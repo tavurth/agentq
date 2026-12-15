@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::cargo_args::{self, CargoRequest};
+use crate::cargo::args::{self as cargo_args, CargoRequest};
 use crate::claims::{inside, rust_input, Claims};
 use crate::config::{Binary, Mode, Rules};
 use crate::extension::Extension;

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::cargo_args;
+use crate::cargo::args as cargo_args;
 use crate::config::{Mode, Rules};
 use crate::job::Job;
 use crate::store::Timing;

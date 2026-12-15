@@ -4,16 +4,16 @@
 
 use std::fs;
 
-use crate::attribute;
-use crate::cargo_json::{self, Output};
+use crate::cargo::attribute;
+use crate::cargo::json::{self as cargo_json, Output};
 use crate::claims::Claims;
 use crate::config::Binary;
 use crate::exec::{Exit, RunSpec};
 use crate::fingerprint;
 use crate::graph::Graph;
 use crate::job::Status;
-use crate::run_cargo::append;
 use crate::runner::Runner;
+use crate::store::append;
 use crate::store::now;
 
 pub fn run(r: &Runner, batch: &str, binaries: &[Binary], release: bool, tickets: &[String], notes: &[String]) {

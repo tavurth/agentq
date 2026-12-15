@@ -2,6 +2,13 @@
 //! lane takes the queue as it is, asks the plan what to do next, and does
 //! it; it exits after a while with nothing to do (`submit` starts it).
 
+pub mod batch;
+pub mod build;
+pub mod cargo;
+pub mod job;
+pub mod serve;
+pub mod slots;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -19,6 +26,8 @@ use crate::needs::Needs;
 use crate::plan::{self, Action, Ctx};
 use crate::readiness::Block;
 use crate::store::{now, Store, Timing};
+
+pub use serve::{running, Served};
 
 pub type GraphLoader = Box<dyn Fn() -> Result<Graph, String> + Send + Sync>;
 pub type ChangedFiles = Box<dyn Fn() -> Vec<String> + Send + Sync>;
@@ -80,7 +89,7 @@ impl Runner {
         let claims = Claims::load(&self.store);
         let mut blocks =
             crate::readiness::assess(&self.store, &self.root, &changed, &claims, &self.rules.readiness, now());
-        blocks.extend(crate::check_gate::standing(self, &changed));
+        blocks.extend(crate::readiness::check::standing(self, &changed));
         crate::readiness::notify(&self.store, &blocks);
         *a = Some((now(), changed.clone(), blocks.clone()));
         (changed, blocks)
@@ -134,13 +143,13 @@ impl Runner {
         }
         match action {
             Action::Cargo { sub, tickets, packages, shape, exact, notes } => {
-                crate::run_cargo::run(self, &batch, &sub, &tickets, &packages, &shape, exact, &notes)
+                crate::runner::cargo::run(self, &batch, &sub, &tickets, &packages, &shape, exact, &notes)
             }
             Action::Build { binaries, release, tickets, notes } => {
-                crate::run_build::run(self, &batch, &binaries, release, &tickets, &notes)
+                crate::runner::build::run(self, &batch, &binaries, release, &tickets, &notes)
             }
-            Action::Run { ticket, notes } => crate::run_job::run(self, &ticket, &notes),
-            Action::RunBatch { tickets, notes } => crate::run_batch::run(self, &batch, &tickets, &notes),
+            Action::Run { ticket, notes } => crate::runner::job::run(self, &ticket, &notes),
+            Action::RunBatch { tickets, notes } => crate::runner::batch::run(self, &batch, &tickets, &notes),
         }
         true
     }
@@ -175,7 +184,7 @@ impl Runner {
         let crates = jobs.iter().flat_map(|j| ctx.scope(j).crates).collect();
         let members = jobs.iter().map(|j| j.agent.clone()).collect();
         let (changed, _) = self.readiness();
-        let blocks = crate::check_gate::check(self, batch, &crates, &members, &changed);
+        let blocks = crate::readiness::check::check(self, batch, &crates, &members, &changed);
         if blocks.is_empty() {
             return false;
         }
@@ -278,8 +287,6 @@ impl Runner {
         self.store.results(ticket).join("cancel")
     }
 }
-
-pub use crate::serve::{running, Served};
 
 /// Whether the binary exists, and whether it is still the queue's build
 /// (not rebuilt since by anyone else).

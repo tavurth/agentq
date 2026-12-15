@@ -183,7 +183,7 @@ fn the_built_in_defaults_queue_any_command_line_and_refuse_an_empty_one() {
     assert_eq!(r.owner.gated, ["priority"]);
     let run = agentq::cli::request(&r, "ada", "run", vec!["make".into(), "test".into()], None, "t1", 0.0).unwrap();
     assert_eq!(run.args, ["make", "test"]);
-    let (program, args) = agentq::run_job::script_line(
+    let (program, args) = agentq::runner::job::script_line(
         &r.kinds["run"],
         &run.args,
         std::path::Path::new("/r"),

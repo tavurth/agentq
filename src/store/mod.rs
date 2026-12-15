@@ -2,6 +2,8 @@
 //! the claims, the binaries' fingerprints and the timings. Every write is a
 //! rename of a whole file; every change of state is made under one lock.
 
+mod jobs;
+
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,8 +16,8 @@ use crate::job::Job;
 #[derive(Clone, Debug)]
 pub struct Store {
     pub root: PathBuf,
-    /// The jobs as last read ([`crate::store_jobs`]), shared by its clones.
-    kept: std::sync::Arc<crate::store_jobs::Kept>,
+    /// The jobs as last read, shared by its clones.
+    kept: std::sync::Arc<jobs::Kept>,
 }
 
 /// The state lock, held while it lives.
@@ -60,6 +62,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
     fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Appended to the file, made if absent; a failure is ignored, as for a log line.
+pub fn append(path: &Path, text: &str) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = f.write_all(text.as_bytes());
+    }
 }
 
 impl Store {

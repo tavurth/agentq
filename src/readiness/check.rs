@@ -9,7 +9,7 @@ use std::fs;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cargo_json;
+use crate::cargo::json as cargo_json;
 use crate::claims::Claims;
 use crate::exec::RunSpec;
 use crate::fingerprint;
@@ -92,7 +92,7 @@ pub fn check(
     let _ = fs::write(&spec.log, format!("== readiness check before batch {batch}: {}\n", spec.line()));
     let exit = r.exec.run(&spec);
     let out = cargo_json::parse(&fs::read_to_string(dir.join("ready_check.json")).unwrap_or_default(), &r.root, &graph);
-    crate::run_cargo::append(&spec.log, &format!("{}== exit: {exit}\n", out.diagnostics_section()));
+    crate::store::append(&spec.log, &format!("{}== exit: {exit}\n", out.diagnostics_section()));
     let blocks: Vec<Block> = out
         .errors
         .iter()

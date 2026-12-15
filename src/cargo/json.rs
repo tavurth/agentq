@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::attribute::{self, Diag};
+use crate::cargo::attribute::{self, Diag};
 use crate::graph::Graph;
 
 #[derive(Clone, Debug, PartialEq)]

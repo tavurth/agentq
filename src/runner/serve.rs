@@ -51,7 +51,7 @@ impl Runner {
 
     /// Releases claims left behind (`stale`), each said in the runner's log.
     pub fn sweep_claims(&self) {
-        for r in crate::stale::sweep(&self.store, &self.root, &self.rules.claims, now()) {
+        for r in crate::claims::stale::sweep(&self.store, &self.root, &self.rules.claims, now()) {
             eprintln!("{} run: {}", cmd(), r.line());
         }
     }

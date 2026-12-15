@@ -34,7 +34,7 @@ pub fn claim(store: &Store, root: &Path, mut args: Vec<String>) -> Result<String
     c.save(store);
     let mut out =
         format!("{who} claims {} (`{} unready --agent {who}` while a change spans files)", ps.join(", "), cmd());
-    out.push_str(&crate::stale::notices_for(store, &who));
+    out.push_str(&crate::claims::stale::notices_for(store, &who));
     out.push_str(&crate::owner::notices_for(store, &who));
     for (a, b) in c.conflicts().iter().filter(|(a, b)| a.agent == who || b.agent == who) {
         out.push_str(&format!(
