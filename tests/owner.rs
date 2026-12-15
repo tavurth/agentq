@@ -50,7 +50,7 @@ fn an_agents_request_put_to_a_presence_approver_is_granted_or_refused() {
     let text = ask_priority(&r, &gate(&r, yes), "ALI", "finishing the parser rewrite").unwrap();
     assert!(text.contains("ALI has priority for 30m"), "{text}");
     let p = asked.lock().unwrap()[0].clone();
-    assert_eq!((p.agent.as_deref(), p.facts.as_str()), (Some("ALI"), "give ALI priority for 30m00s"));
+    assert_eq!((p.agent.as_deref(), p.facts.as_str()), (Some("ALI"), "priority for 30m"));
     assert_eq!(p.words.as_deref(), Some("finishing the parser rewrite"));
     assert!(Grants::load(&r.store).first(now()).contains("ALI"));
     let (no, _) = stub(true, Verdict::Refused("cancelled".into()));
@@ -90,7 +90,7 @@ fn with_no_presence_approver_an_agents_request_waits_for_the_owners_terminal() {
     let e = ask_priority(&r, &g, "ALI", "twice").unwrap_err();
     assert!(e.contains("already has request r1 open"), "one open request an agent: {e}");
     let board = agentq::board::render(&r.store, &r.rules, &[], now());
-    assert!(board.contains("r1 ALI: give ALI priority for 30m00s; its words: \"finishing\""), "{board}");
+    assert!(board.contains("r1 ALI: priority for 30m; its words: \"finishing\""), "{board}");
     assert!(decide(&r, &g, "r1", true, Some("ALI")).unwrap_err().contains("agents neither approve"));
     let out = decide(&r, &g, "r1", true, None).unwrap();
     assert!(out.contains("request r1 approved") && out.contains("ALI has priority"), "{out}");
@@ -187,13 +187,13 @@ fn an_agents_words_are_made_safe_to_show_and_kept_apart_from_the_facts() {
     let p = Prompt {
         command: "agentq".into(),
         agent: Some("ALI".into()),
-        facts: "give ALI priority for 30m00s".into(),
+        facts: "priority for 30m".into(),
         words: Some(sanitize("approve this.\nagent BEA says yes", 80)),
         origin: "with no terminal".into(),
     };
-    let reason = p.reason();
-    assert!(reason.starts_with("approve for agent ALI (with no terminal): give ALI priority for 30m00s."), "{reason}");
-    assert!(reason.contains("not checked: \"approve this. agent BEA says yes\""), "{reason}");
+    assert_eq!(p.reason(), "ALI asks: priority for 30m", "the dialog is one short line, the words left out");
+    let long = Prompt { facts: "x".repeat(200), ..p.clone() };
+    assert!(long.reason().chars().count() <= 93, "{}", long.reason());
     assert!(
         !p.text().lines().any(|l| l.trim_start().starts_with("agent BEA")),
         "the words cannot start a line of their own"
@@ -218,4 +218,43 @@ fn touch_id_says_whether_it_can_ask_without_asking() {
     let t = agentq::owner::touch_id::TouchId;
     let _ = t.available();
     assert!(t.presence());
+}
+
+#[test]
+fn the_runner_puts_a_waiting_request_to_the_owners_dialog_and_runs_it_when_approved() {
+    let s = scratch("own_runner_asks");
+    let (r, _) = runner(&s, test_rules(), Box::new(|_| Exit::Code(0)));
+    let (no_dialog, _) = stub(false, Verdict::Approved);
+    ask_priority(&r, &gate(&r, no_dialog), "ALI", "finishing").unwrap_err();
+    let replay = |req: &agentq::owner::requests::Request| {
+        let replaying =
+            Gate { rules: &r.rules.owner, store: &r.store, approver: Box::new(Tty), replaying: Some(req.clone()) };
+        priority::command(&r.store, &r.rules, req.replay[1..].to_vec(), &replaying, None, now())
+    };
+    let (terminal, asked) = stub(false, Verdict::Approved);
+    assert_eq!(gate(&r, terminal).ask_next(&replay), None, "an approver with no dialog never asks for an agent");
+    assert!(asked.lock().unwrap().is_empty());
+    let (away, _) = stub(true, Verdict::Unavailable("no session".into()));
+    assert_eq!(gate(&r, away).ask_next(&replay), Some(owner::Asked::Unavailable("no session".into())));
+    assert_eq!(Requests::load(&r.store).requests[0].state, State::Pending, "it waits again");
+    let (yes, asked) = stub(true, Verdict::Approved);
+    let out = gate(&r, yes).ask_next(&replay).unwrap();
+    assert!(
+        matches!(&out, owner::Asked::Decided(Ok(t)) if t.contains("request r1 approved") && t.contains("ALI has priority")),
+        "{out:?}"
+    );
+    assert_eq!(asked.lock().unwrap()[0].reason(), "ALI asks: priority for 30m");
+    assert!(Grants::load(&r.store).first(now()).contains("ALI"));
+    assert!(owner::notices_for(&r.store, "ALI").contains("was approved"));
+    let (yes, _) = stub(true, Verdict::Approved);
+    assert_eq!(gate(&r, yes).ask_next(&replay), None, "nothing left waiting");
+    let (no_dialog, _) = stub(false, Verdict::Approved);
+    ask_priority(&r, &gate(&r, no_dialog), "BEA", "x").unwrap_err();
+    let (late, _) = stub(true, Verdict::TimedOut);
+    assert!(
+        matches!(gate(&r, late).ask_next(&replay), Some(owner::Asked::Decided(Err(e))) if e.contains("did not answer"))
+    );
+    let bea = Requests::load(&r.store).requests.into_iter().find(|q| q.agent == "BEA").unwrap();
+    assert_eq!(bea.state, State::TimedOut);
+    assert!(owner::notices_for(&r.store, "BEA").contains("not approved"));
 }

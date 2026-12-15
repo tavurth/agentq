@@ -115,7 +115,7 @@ fn the_owner_grants_through_the_approver_and_an_agent_may_end_only_its_own() {
     cmd("QUIN --for 30m", &me, None).unwrap();
     cmd("ALI", &me, None).unwrap();
     let shown = asked.lock().unwrap().clone();
-    assert_eq!(shown[0].facts, "give QUIN priority for 30m00s");
+    assert_eq!(shown[0].facts, "give QUIN priority for 30m");
     assert_eq!(shown[0].agent, None);
     let g = Grants::load(&r.store);
     assert_eq!(g.first(t), BTreeSet::from(["QUIN".to_string(), "ALI".to_string()]));

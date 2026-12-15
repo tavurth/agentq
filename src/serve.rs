@@ -9,6 +9,7 @@ use std::time::Duration;
 use crate::exec::Exit;
 use crate::job::Status;
 use crate::names::cmd;
+use crate::owner::Asked;
 use crate::runner::Runner;
 use crate::store::{now, write_atomic, Store};
 
@@ -55,6 +56,43 @@ impl Runner {
         }
     }
 
+    /// Puts agents' waiting requests to the owner's dialog one at a time,
+    /// where this process can show it (a presence approver, available
+    /// here); says on the board when it cannot.
+    fn ask_owner(&self, poll: Duration) {
+        let Ok(gate) = crate::owner::Gate::new(&self.rules.owner, &self.store) else { return };
+        if !gate.approver.presence() {
+            return;
+        }
+        let env = crate::app::Env { root: &self.root, rules: &self.rules, store: &self.store, exts: &self.exts };
+        let replay = |r: &crate::owner::requests::Request| {
+            let (first, rest) = r.replay.split_first().ok_or("the request holds no command")?;
+            crate::app::dispatch(&env, first, rest.to_vec(), Some(r.clone())).map(|(t, _)| t)
+        };
+        while !self.stop.load(Ordering::Relaxed) {
+            if !gate.approver.available() {
+                crate::owner::set_dialog(&self.store, Some(&format!("{} is not available here", gate.approver.name())));
+                std::thread::sleep(poll);
+                continue;
+            }
+            match gate.ask_next(&replay) {
+                Some(Asked::Unavailable(why)) => {
+                    crate::owner::set_dialog(&self.store, Some(&why));
+                    eprintln!("{} run: could not ask the owner: {why}", cmd());
+                    std::thread::sleep(poll * 10);
+                }
+                Some(Asked::Decided(out)) => {
+                    crate::owner::set_dialog(&self.store, Some("ok"));
+                    eprintln!("{} run: {}", cmd(), out.unwrap_or_else(|e| e));
+                }
+                None => {
+                    crate::owner::set_dialog(&self.store, Some("ok"));
+                    std::thread::sleep(poll);
+                }
+            }
+        }
+    }
+
     fn idle(&self) -> bool {
         self.store.jobs().iter().all(|j| j.status.done())
     }
@@ -87,6 +125,7 @@ impl Runner {
                     });
                 }
             }
+            s.spawn(|| self.ask_owner(poll));
             let mut idle_since = now();
             let mut pruned = now();
             let mut swept = now();
@@ -113,6 +152,7 @@ impl Runner {
                 }
             }
         });
+        crate::owner::set_dialog(&self.store, None);
         let _ = std::fs::remove_file(self.store.path("runner.pid"));
         if replaced {
             Served::Replaced

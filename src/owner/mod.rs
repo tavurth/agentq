@@ -75,6 +75,15 @@ pub struct Ask {
     pub replay: Vec<String>,
 }
 
+/// What putting a waiting request to the owner came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// The owner answered, or did not in time: what was said.
+    Decided(Result<String, String>),
+    /// The dialog could not be shown here: why. The request waits again.
+    Unavailable(String),
+}
+
 pub struct Gate<'a> {
     pub rules: &'a OwnerRules,
     pub store: &'a Store,
@@ -205,6 +214,79 @@ impl<'a> Gate<'a> {
         out
     }
 
+    /// The oldest request waiting for the owner put to this approver, by a
+    /// process that can show its dialog (the runner, in the owner's
+    /// session): approved, it runs (`replay`); refused or unanswered, it
+    /// ends; the agent is told. Unavailable here, it waits again. What
+    /// happened, or none with nothing waiting or no presence approver.
+    pub fn ask_next(&self, replay: &dyn Fn(&Request) -> Result<String, String>) -> Option<Asked> {
+        if !self.approver.presence() {
+            return None;
+        }
+        let req = {
+            let _g = self.store.lock();
+            let mut all = Requests::load(self.store);
+            all.tidy(now());
+            let r = all.requests.iter_mut().find(|r| r.state == State::Pending)?;
+            r.state = State::Prompting;
+            let req = r.clone();
+            all.save(self.store);
+            req
+        };
+        let ask = Ask {
+            action: req.action.clone(),
+            agent: Some(req.agent.clone()),
+            facts: req.facts.clone(),
+            words: req.words.clone(),
+            replay: req.replay.clone(),
+        };
+        let (state, said) = match self.approver.approve(&self.prompt(&ask), self.timeout()) {
+            Verdict::Unavailable(why) => {
+                let _g = self.store.lock();
+                let mut all = Requests::load(self.store);
+                if let Some(r) = all.get_mut(&req.id).filter(|r| r.state == State::Prompting) {
+                    r.state = State::Pending;
+                }
+                all.save(self.store);
+                return Some(Asked::Unavailable(why));
+            }
+            Verdict::Approved => (State::Approved, None),
+            Verdict::Refused(why) => (State::Refused, Some(format!("the owner refused ({why})"))),
+            Verdict::TimedOut => (
+                State::TimedOut,
+                Some(format!(
+                    "the owner did not answer within {}: ask again later",
+                    human(self.timeout().as_secs_f64())
+                )),
+            ),
+        };
+        {
+            let _g = self.store.lock();
+            let mut all = Requests::load(self.store);
+            if let Some(r) = all.get_mut(&req.id) {
+                r.state = state;
+                r.decided = Some(now());
+            }
+            all.save(self.store);
+        }
+        let outcome = match said {
+            Some(s) => Err(s),
+            None => replay(&req).map_err(|e| format!("approved, but it failed: {e}")),
+        };
+        let text = match &outcome {
+            Ok(s) | Err(s) => s.clone(),
+        };
+        let _g = self.store.lock();
+        let mut all = Requests::load(self.store);
+        if let Some(r) = all.get_mut(&req.id) {
+            r.outcome = Some(text.clone());
+        }
+        all.save(self.store);
+        let verdict = if state == State::Approved { "approved" } else { "not approved" };
+        notify(self.store, &req.agent, &format!("your request {} ({}) was {verdict}: {text}", req.id, req.facts));
+        Some(Asked::Decided(outcome.map(|s| format!("request {} approved: {s}", req.id))))
+    }
+
     fn pending_text(&self, id: &str) -> String {
         format!(
             "asked the owner: request {id} waits for them (`{c} approve {id}` or `{c} refuse {id}` at their terminal), expires in {}; you are told in `{c} notices`",
@@ -296,6 +378,36 @@ pub fn notices_for(store: &Store, agent: &str) -> String {
     text.lines().map(|l| format!("\nnotice: {l}")).collect()
 }
 
+/// Whether the runner can show the owner's dialog, as it last found:
+/// `ok`, or why not. Absent: no runner, or an approver that needs no dialog.
+const DIALOG: &str = "owner_dialog.txt";
+
+pub fn set_dialog(store: &Store, state: Option<&str>) {
+    let path = store.path(DIALOG);
+    match state {
+        Some(s) => {
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(s) {
+                let _ = crate::store::write_atomic(&path, s.as_bytes());
+            }
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// The line under waiting requests saying who will ask the owner.
+fn dialog_line(store: &Store) -> Option<String> {
+    let state = std::fs::read_to_string(store.path(DIALOG)).ok()?;
+    crate::serve::running(store)?;
+    Some(match state.as_str() {
+        "ok" => "  the runner puts each to the owner's dialog in turn".into(),
+        why => format!(
+            "  the runner cannot show the owner's dialog ({why}): approve at the terminal, or run the runner in the owner's session (README, \"The runner in the owner's session\")"
+        ),
+    })
+}
+
 /// The board's lines: requests waiting for the owner.
 pub fn board_section(s: &mut String, store: &Store, t: f64) {
     let mut all = Requests::load(store);
@@ -312,6 +424,11 @@ pub fn board_section(s: &mut String, store: &Store, t: f64) {
             _ => format!("`{c} approve {id}` / `{c} refuse {id}`", c = cmd(), id = r.id),
         };
         let _ = writeln!(s, "  {} {}: {}{words} ({how}, expires in {})", r.id, r.agent, r.facts, human(r.until - t));
+    }
+    if all.pending().next().is_some() {
+        if let Some(line) = dialog_line(store) {
+            let _ = writeln!(s, "{line}");
+        }
     }
 }
 

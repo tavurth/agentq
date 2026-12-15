@@ -107,16 +107,51 @@ $ agentq priority --agent ada --for 30m --why "finishing the auth refactor befor
 ada has priority for 30m00s: its queued jobs start first in each lane; ...
 ```
 
-With Touch ID the owner sees the system's dialog, naming the agent, the
-command and its length from agentq itself and the agent's words marked as
-unchecked; the agent waits up to a minute for the answer. With no dialog to
-show (over SSH, say), the request waits for the owner instead:
+With Touch ID the owner sees the system's dialog with one short line from
+agentq itself, "ada asks: priority for 30m"; the agent's words are on the
+board and in `requests`, not in the dialog. The agent waits up to a minute for
+the answer. An agent's process often cannot show a dialog at all (it runs
+outside the owner's login session, or in a sandbox); then the request waits,
+and the runner puts it to the dialog itself as soon as it sees it, one request
+at a time, provided the runner runs in the owner's session (see below). Where
+no dialog can be shown anywhere (over SSH, say), the owner decides at their
+terminal:
 
 ```sh
 $ agentq priority --agent ada --for 30m --why "finishing the auth refactor"
 agentq priority: asked the owner: request r1 waits for them (`agentq approve r1` or `agentq refuse r1` at their terminal), expires in 30m00s; ...
 $ agentq approve r1            # the owner, at their own terminal
 ```
+
+### The runner in the owner's session
+
+The runner shows the dialog only if it was started inside the owner's login
+session. A runner that `submit` started from an agent inherits the agent's
+context, and the board then says it cannot show the dialog. On macOS, run the
+runner as a LaunchAgent so it always starts in the owner's session, and stop
+agents from starting their own (`AGENTQ_NO_AUTOSTART=1` in their environment).
+Save this as `~/Library/LaunchAgents/dev.agentq.myproject.plist` with your
+paths, then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.agentq.myproject.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.agentq.myproject</string>
+  <key>ProgramArguments</key>
+  <array><string>/Users/YOU/.cargo/bin/agentq</string><string>run</string></array>
+  <key>WorkingDirectory</key><string>/Users/YOU/src/myproject</string>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/src/myproject/.agentq/runner.log</string>
+</dict>
+</plist>
+```
+
+launchd starts the runner again whenever it exits (idle, or replaced by a
+rebuilt binary). `launchctl bootout gui/$(id -u)/dev.agentq.myproject` stops it.
 
 ## Commands
 
@@ -278,9 +313,8 @@ name, may hold them under a hold whatever their lane, and may add commands
 
 - macOS and Linux are the supported platforms; the queue itself is plain
   Rust over files and processes, and CI runs the tests on both.
-- **Touch ID** (macOS) is compiled and its availability check runs in the
-  tests, but approval through a real dialog has not yet been exercised. If it
-  misbehaves, set `owner.approver = "tty"`.
+- **Touch ID** (macOS) has approved real requests by hand; its availability
+  check runs in the tests. If it misbehaves, set `owner.approver = "tty"`.
 - **polkit** and **sudo** approvers are compiled only; neither has been run
   against a real polkit agent or sudo prompt yet.
 - The terminal-code approver and the pending-request flow are exercised by
@@ -314,16 +348,19 @@ can give.
   split"` puts the request to the owner through an approver that needs their
   presence (`touch-id`, `polkit`), never through the terminal code or `sudo`.
   The agent waits at most `prompt_timeout_s` and is granted or refused. Where
-  no such approver can ask (no session, over SSH, `approver = "tty"`), the
-  request waits on the board and in `requests` until the owner says `approve
+  the agent's process cannot show the dialog, the request waits and a runner
+  in the owner's session puts it to the dialog, one at a time; approved, it
+  runs as asked; refused or unanswered, it ends. Where no such approver can
+  ask (no session, over SSH, `approver = "tty"`), the request waits on the board and in `requests` until the owner says `approve
   ID` or `refuse ID` at their terminal (confirmed by their own approver, the
   terminal code included, since that is the owner at their terminal), or it
   expires after `request_ttl_s`. The agent hears the outcome in `notices`.
 - **Spam.** One open request an agent; after a refusal it may not ask again
   for `refusal_cooldown_s`.
 - **What the owner is shown.** The facts (the asking agent, the command, how
-  long) come from agentq, not from the agent. The agent's reason is shown apart
-  and marked as unchecked, cut to `words_max`, with control and
+  long) come from agentq, not from the agent: the dialog is that one short
+  line. The agent's reason is shown only on the board, in `requests` and at
+  the terminal, apart and marked as unchecked, cut to `words_max`, with control and
   direction-changing characters removed, so it cannot pass for the facts.
   Agent names that ask must be 1 to 32 of `A-Z a-z 0-9 _ - .`.
 - **What this does not stop.** An agent can still edit the state files

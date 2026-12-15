@@ -3,6 +3,9 @@
 //! apart and marked as theirs, cut to a bound, with no control or
 //! direction-changing characters, so they cannot pass for the facts.
 
+/// The longest dialog reason, in characters.
+const REASON_MAX: usize = 90;
+
 /// A request as put to the owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
@@ -28,13 +31,16 @@ impl Prompt {
         s
     }
 
-    /// One sentence for a system dialog that reads "APP is trying to REASON".
+    /// One short line for a system dialog, which puts its own app name
+    /// first: who asks and what approving does. The agent's words stay out
+    /// of it (they are on the board and in `requests`), so nothing the agent
+    /// wrote reads as the system's.
     pub fn reason(&self) -> String {
-        let mut s = format!("approve for {}: {}", self.who(), self.facts);
-        if let Some(w) = &self.words {
-            s.push_str(&format!(". Words given with it, not checked: \"{w}\""));
-        }
-        s
+        let line = match &self.agent {
+            Some(a) => format!("{a} asks: {}", self.facts),
+            None => self.facts.clone(),
+        };
+        sanitize(&line, REASON_MAX)
     }
 
     /// One line, for a command line shown in a dialog's details.

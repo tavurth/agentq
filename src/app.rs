@@ -9,7 +9,7 @@ use crate::exec::RealExec;
 use crate::extension::{Cx, Extension};
 use crate::graph::Graph;
 use crate::names::{cmd, env, env_var};
-use crate::owner::requests::Request;
+use crate::owner::requests::{Request, Requests};
 use crate::owner::Gate;
 use crate::runner::{Runner, Served};
 use crate::store::{now, Store};
@@ -176,6 +176,14 @@ fn ticket(args: &[String]) -> Result<&str, String> {
     args.first().map(String::as_str).ok_or_else(|| "which ticket?".into())
 }
 
+/// A request left waiting for the owner: a runner started to put it to the
+/// owner's dialog, where it can show one.
+fn ask_through_runner(store: &Store, root: &Path) {
+    if Requests::load(store).pending().next().is_some() {
+        cli::ensure_runner(store, root);
+    }
+}
+
 /// One command; `replaying` is set while an approved request runs.
 pub fn dispatch(
     env: &Env,
@@ -216,7 +224,11 @@ pub fn dispatch(
             ok(std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?)
         }
         "cancel" => ok(cli::cancel(store, ticket(&args)?)?),
-        "priority" => ok(crate::priority::command(store, rules, args, &gate, crate::names::env("AGENT"), now())?),
+        "priority" => {
+            let out = crate::priority::command(store, rules, args, &gate, crate::names::env("AGENT"), now());
+            ask_through_runner(store, root);
+            ok(out?)
+        }
         "requests" => ok(crate::owner::list(store, now())),
         "approve" | "refuse" => {
             let caller = cli::asker(&mut args);
@@ -255,7 +267,10 @@ pub fn dispatch(
         _ => {
             let cx = Cx { store, rules, root, gate: &gate, now: now() };
             match env.exts.iter().find_map(|e| e.command(&cx, command, args.clone())) {
-                Some(r) => ok(r?),
+                Some(r) => {
+                    ask_through_runner(store, root);
+                    ok(r?)
+                }
                 None => Err(format!(
                     "no command {command:?} ({} help lists them; {} names the agent)",
                     cmd(),

@@ -105,6 +105,17 @@ pub fn human(secs: f64) -> String {
     }
 }
 
+/// A duration as typed: `30m`, `2h`, `90s`; `human`'s form when not whole.
+pub fn brief(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    match s {
+        0..=59 => format!("{s}s"),
+        _ if s.is_multiple_of(3600) => format!("{}h", s / 3600),
+        _ if s.is_multiple_of(60) => format!("{}m", s / 60),
+        _ => human(secs),
+    }
+}
+
 /// `15m`, `90s`, `2h`, `30` (seconds) into seconds.
 pub fn parse_duration(s: &str) -> Result<f64, String> {
     let (num, mul) = match s.chars().last() {

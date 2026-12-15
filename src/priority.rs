@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::take_flag;
 use crate::config::Rules;
-use crate::estimate::{human, parse_duration};
+use crate::estimate::{brief, human, parse_duration};
 use crate::names::cmd;
 use crate::owner::{Ask, Gate};
 use crate::store::{read_json, write_json, Store};
@@ -136,7 +136,11 @@ fn grant(
     let mut replay = vec!["priority".to_string(), who.to_string(), "--for".into(), format!("{}s", secs.round())];
     replay.extend(me.iter().flat_map(|m| ["--agent".to_string(), m.clone()]));
     replay.extend(why.iter().flat_map(|w| ["--why".to_string(), w.clone()]));
-    gate.allow(&ask(me, &format!("give {who} priority for {}", human(secs)), why, replay))?;
+    let facts = match me.as_deref() == Some(who) {
+        true => format!("priority for {}", brief(secs)),
+        false => format!("give {who} priority for {}", brief(secs)),
+    };
+    gate.allow(&ask(me, &facts, why, replay))?;
     let _g = store.lock();
     let mut g = Grants::load(store);
     g.grant(who, now, secs);

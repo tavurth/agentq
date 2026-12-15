@@ -25,6 +25,11 @@ extern "C" {}
 /// `LAPolicyDeviceOwnerAuthentication`: biometrics, else the password.
 const DEVICE_OWNER: isize = 2;
 
+/// `LAErrorNotInteractive`: this process may not show the dialog (no
+/// window-server session, as for a process started outside the owner's
+/// login session). Not the owner's answer: the request waits instead.
+const NOT_INTERACTIVE: isize = -1004;
+
 pub struct TouchId;
 
 fn context() -> Option<Retained<AnyObject>> {
@@ -72,16 +77,23 @@ impl Approver for TouchId {
         let Some(reason) = ns_string(&prompt.reason()) else {
             return Verdict::Unavailable("the reason did not convert".into());
         };
-        let (tx, rx) = mpsc::channel::<bool>();
-        let reply = RcBlock::new(move |ok: Bool, _error: *mut AnyObject| {
-            let _ = tx.send(ok.as_bool());
+        let (tx, rx) = mpsc::channel::<(bool, isize)>();
+        let reply = RcBlock::new(move |ok: Bool, error: *mut AnyObject| {
+            // SAFETY: a non-null error is the NSError the API passes; `code` returns its NSInteger.
+            let code: isize = if error.is_null() { 0 } else { unsafe { msg_send![&*error, code] } };
+            let _ = tx.send((ok.as_bool(), code));
         });
         // SAFETY: the context, an NSString and a block of the signature the
         // API documents, `void (^)(BOOL success, NSError *error)`.
         let () = unsafe { msg_send![&*ctx, evaluatePolicy: DEVICE_OWNER, localizedReason: &*reason, reply: &*reply] };
         match rx.recv_timeout(timeout) {
-            Ok(true) => Verdict::Approved,
-            Ok(false) => Verdict::Refused("the owner did not authenticate (cancelled or failed)".into()),
+            Ok((true, _)) => Verdict::Approved,
+            Ok((false, NOT_INTERACTIVE)) => {
+                Verdict::Unavailable("this process cannot show the dialog (not in the owner's login session)".into())
+            }
+            Ok((false, code)) => {
+                Verdict::Refused(format!("the owner did not authenticate (cancelled or failed, error {code})"))
+            }
             Err(_) => {
                 // SAFETY: ends the pending evaluation; the reply then runs and is ignored.
                 let () = unsafe { msg_send![&*ctx, invalidate] };

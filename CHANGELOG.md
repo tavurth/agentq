@@ -5,6 +5,13 @@
 - Works with no `agentq.toml`: built-in defaults with one lane and a `run`
   kind that queues any command line, rooted at the enclosing git repository.
 - A script kind whose command is only `{args}` refuses a request with none.
+- The runner puts agents' waiting requests to the owner's dialog itself, one
+  at a time, when it runs in the owner's session; the board says when it
+  cannot. A LaunchAgent for that is documented.
+- The dialog's reason is one short line ("ada asks: priority for 30m"); the
+  agent's words stay on the board and in `requests`.
+- Touch ID's "not interactive" error leaves the request waiting instead of
+  counting as a refusal.
 
 ## 0.1.0 (2026-12-16)
 
