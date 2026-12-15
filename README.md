@@ -10,6 +10,8 @@ they edit, so nobody's build trips over someone else's half-written change,
 and the owner can pause the queue, give one agent priority, and approve what
 agents may not do alone with a finger on Touch ID.
 
+![agentq board: three agents' claims (one unready), a running build, two tests waiting on the unready files, one agent with the owner's priority and another's priority request waiting for the owner](docs/board.png)
+
 ## Why
 
 Run five coding agents in one working tree and they all build at once: they

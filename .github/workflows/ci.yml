@@ -12,7 +12,13 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot fetch from a SHA-256 repository: it makes a
+      # SHA-1 repository and asks for a ref it then cannot find.
+      - name: Checkout
+        run: |
+          git init --object-format=sha256 .
+          git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
+          git checkout --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -27,7 +33,13 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot fetch from a SHA-256 repository: it makes a
+      # SHA-1 repository and asks for a ref it then cannot find.
+      - name: Checkout
+        run: |
+          git init --object-format=sha256 .
+          git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
+          git checkout --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test
       - run: cargo test --no-default-features
@@ -35,7 +47,13 @@ jobs:
   macos-clippy:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot fetch from a SHA-256 repository: it makes a
+      # SHA-1 repository and asks for a ref it then cannot find.
+      - name: Checkout
+        run: |
+          git init --object-format=sha256 .
+          git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
+          git checkout --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
