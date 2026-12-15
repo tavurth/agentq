@@ -19,9 +19,7 @@ jobs:
           git init --quiet --initial-branch=main --object-format=sha256 .
           git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - run: rustup install --profile minimal
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo clippy --all-targets --no-default-features -- -D warnings
@@ -40,7 +38,7 @@ jobs:
           git init --quiet --initial-branch=main --object-format=sha256 .
           git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup install --profile minimal
       - run: cargo test
       - run: cargo test --no-default-features
 
@@ -54,7 +52,5 @@ jobs:
           git init --quiet --initial-branch=main --object-format=sha256 .
           git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - run: rustup install --profile minimal
       - run: cargo clippy --all-targets -- -D warnings
