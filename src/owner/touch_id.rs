@@ -17,10 +17,10 @@ use super::approver::{Approver, Verdict};
 use super::prompt::Prompt;
 
 #[link(name = "LocalAuthentication", kind = "framework")]
-extern "C" {}
+unsafe extern "C" {}
 
 #[link(name = "Foundation", kind = "framework")]
-extern "C" {}
+unsafe extern "C" {}
 
 /// `LAPolicyDeviceOwnerAuthentication`: biometrics, else the password.
 const DEVICE_OWNER: isize = 2;

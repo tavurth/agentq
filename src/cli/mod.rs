@@ -262,7 +262,11 @@ pub fn ensure_runner(store: &Store, root: &Path) -> Option<String> {
     }
     let exe = std::env::current_exe().ok()?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(store.path("runner.log")).ok()?;
-    let child = std::process::Command::new(exe)
+    let mut command = std::process::Command::new(exe);
+    if let Some(config) = crate::app::RUNNER_CONFIG.get() {
+        command.env("AGENTQ_CONFIG", config);
+    }
+    let child = command
         .arg("run")
         .current_dir(root)
         .stdin(std::process::Stdio::null())

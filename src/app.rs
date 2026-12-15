@@ -82,6 +82,8 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
     s
 }
 
+pub(crate) static RUNNER_CONFIG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// Reads the config, runs the command in the process's arguments, exits.
 pub fn main_with(setup: Setup) -> ! {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -89,7 +91,7 @@ pub fn main_with(setup: Setup) -> ! {
     let defaults = setup.config.as_os_str().is_empty();
     // The runner `submit` starts reads the same config.
     if !defaults {
-        std::env::set_var("AGENTQ_CONFIG", &setup.config);
+        RUNNER_CONFIG.set(setup.config.clone()).expect("one CLI entry per process");
     }
     let loaded = if defaults { Rules::defaults() } else { Rules::load(&setup.config) };
     let rules = match loaded {

@@ -55,10 +55,10 @@ pub fn board_section(s: &mut String, store: &Store, t: f64) {
         };
         let _ = writeln!(s, "  {} {}: {}{words} ({how}, expires in {})", r.id, r.agent, r.facts, human(r.until - t));
     }
-    if all.pending().next().is_some() {
-        if let Some(line) = dialog_line(store) {
-            let _ = writeln!(s, "{line}");
-        }
+    if all.pending().next().is_some()
+        && let Some(line) = dialog_line(store)
+    {
+        let _ = writeln!(s, "{line}");
     }
 }
 

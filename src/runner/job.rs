@@ -182,10 +182,10 @@ pub fn send_back(r: &Runner, ticket: &str, why: &str) -> bool {
 /// they cannot be) into `dest` with their paths from the root.
 fn collect_pngs(r: &Runner, kind: &Kind, args: &[String], since: f64, dest: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<String> = kind.artifact_dirs.clone();
-    if let Some(flag) = &kind.out_flag {
-        if let Some(i) = args.iter().position(|a| a == flag) {
-            dirs.extend(args.get(i + 1).cloned());
-        }
+    if let Some(flag) = &kind.out_flag
+        && let Some(i) = args.iter().position(|a| a == flag)
+    {
+        dirs.extend(args.get(i + 1).cloned());
     }
     let mut found = Vec::new();
     for d in dirs {
