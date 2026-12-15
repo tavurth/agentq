@@ -16,7 +16,7 @@ jobs:
       # SHA-1 repository and asks for a ref it then cannot find.
       - name: Checkout
         run: |
-          git init --object-format=sha256 .
+          git init --quiet --initial-branch=main --object-format=sha256 .
           git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
@@ -37,7 +37,7 @@ jobs:
       # SHA-1 repository and asks for a ref it then cannot find.
       - name: Checkout
         run: |
-          git init --object-format=sha256 .
+          git init --quiet --initial-branch=main --object-format=sha256 .
           git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
@@ -51,7 +51,7 @@ jobs:
       # SHA-1 repository and asks for a ref it then cannot find.
       - name: Checkout
         run: |
-          git init --object-format=sha256 .
+          git init --quiet --initial-branch=main --object-format=sha256 .
           git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
