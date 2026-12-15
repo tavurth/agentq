@@ -136,11 +136,7 @@ fn run(setup: Setup, rules: Rules, command: &str, args: Vec<String>) -> Result<(
     let store = Store::open(&state_dir(&setup.root, &rules))?;
     for k in rules.kinds.values().filter(|k| k.handler.is_some()) {
         if crate::extension::of(&setup.extensions, k).is_none() {
-            return Err(format!(
-                "no handler {:?} in this build of {}",
-                k.handler.as_deref().unwrap_or_default(),
-                cmd()
-            ));
+            return Err(crate::extension::missing(k));
         }
     }
     if matches!(command, "run" | "prune") {
@@ -183,6 +179,12 @@ fn ask_through_runner(store: &Store, root: &Path) {
     if Requests::load(store).pending().next().is_some() {
         cli::ensure_runner(store, root);
     }
+}
+
+/// Runs an approved request's command as its agent asked it.
+pub fn replay(env: &Env, request: &Request) -> Result<String, String> {
+    let (first, rest) = request.replay.split_first().ok_or("the request holds no command")?;
+    dispatch(env, first, rest.to_vec(), Some(request.clone())).map(|(text, _)| text)
 }
 
 /// One command; `replaying` is set while an approved request runs.
@@ -236,10 +238,7 @@ pub fn dispatch(
             let why = cli::take_flag(&mut args, "--why");
             let id =
                 args.first().ok_or_else(|| format!("{} {command} ID ({} requests lists them)", cmd(), cmd()))?.clone();
-            let replay = |r: &Request| {
-                let (first, rest) = r.replay.split_first().ok_or("the request holds no command")?;
-                dispatch(env, first, rest.to_vec(), Some(r.clone())).map(|(t, _)| t)
-            };
+            let replay = |r: &Request| replay(env, r);
             ok(crate::owner::decide(&gate, &id, command == "approve", why, caller, &replay)?)
         }
         "notices" => {

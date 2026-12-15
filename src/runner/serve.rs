@@ -65,10 +65,7 @@ impl Runner {
             return;
         }
         let env = crate::app::Env { root: &self.root, rules: &self.rules, store: &self.store, exts: &self.exts };
-        let replay = |r: &crate::owner::requests::Request| {
-            let (first, rest) = r.replay.split_first().ok_or("the request holds no command")?;
-            crate::app::dispatch(&env, first, rest.to_vec(), Some(r.clone())).map(|(t, _)| t)
-        };
+        let replay = |r: &crate::owner::requests::Request| crate::app::replay(&env, r);
         while !self.stop.load(Ordering::Relaxed) {
             if !gate.approver.available() {
                 crate::owner::set_dialog(&self.store, Some(&format!("{} is not available here", gate.approver.name())));

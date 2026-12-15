@@ -11,41 +11,13 @@ use crate::extension::Extension;
 use crate::job::Job;
 use crate::names::cmd;
 use crate::plan;
-use crate::store::Store;
+use crate::store::{Store, Timing};
 
 pub fn render(store: &Store, rules: &Rules, exts: &[Box<dyn Extension>], now: f64) -> String {
     let mut s = String::new();
-    match store.hold(rules.hold.max_s, now) {
-        Some(h) => {
-            let _ = writeln!(
-                s,
-                "HOLD on for {} by {}: {} (stops lanes {}; running jobs finish; `{} go` lifts it)",
-                human(now - h.since),
-                h.by,
-                h.reason,
-                if rules.hold.lanes.is_empty() { "all".into() } else { rules.hold.lanes.join(", ") },
-                cmd()
-            );
-        }
-        None => s.push_str("hold: off\n"),
-    }
+    hold_line(&mut s, store, rules, now);
     let runner = crate::runner::running(store);
-    match runner {
-        Some(pid) => {
-            let _ = writeln!(s, "runner: running (pid {pid})");
-        }
-        None => {
-            let _ = writeln!(s, "runner: not running (the next `{} submit` starts it)", cmd());
-        }
-    }
-    for (pid, line) in crate::outside::now_running(&rules.outside, runner) {
-        let whose = if rules.outside.owner_flags.iter().any(|f| line.split_whitespace().any(|w| w == f)) {
-            " (the owner's)"
-        } else {
-            ""
-        };
-        let _ = writeln!(s, "outside the queue{whose}: pid {pid}: {line}");
-    }
+    runner_lines(&mut s, rules, runner);
     for line in exts.iter().flat_map(|e| e.board(store, now)) {
         let _ = writeln!(s, "{line}");
     }
@@ -57,66 +29,113 @@ pub fn render(store: &Store, rules: &Rules, exts: &[Box<dyn Extension>], now: f6
     crate::owner::board_section(&mut s, store, now);
     let jobs = store.jobs();
     let timings = store.timings();
-    let active: Vec<&Job> = jobs.iter().filter(|j| j.status.active()).collect();
-    if !active.is_empty() {
-        s.push_str("\nrunning:\n");
-        for j in &active {
-            let est = estimate::of(j, &timings, rules);
-            let el = now - j.started.unwrap_or(now);
-            let _ = writeln!(
-                s,
-                "  {:<5} {:<6} {} [{}] {} of ~{}",
-                j.ticket,
-                j.agent,
-                j.line(),
-                j.status.word(),
-                human(el),
-                human(est.secs)
-            );
-        }
-    }
-    let first = crate::priority::Grants::load(store).first(now);
-    let waits = all_waits(&jobs, rules, &timings, &first, now);
-    let queued = plan::order(&jobs, rules, &first);
-    if !queued.is_empty() {
-        s.push_str("\nqueued:\n");
-        for j in queued {
-            let est = estimate::of(j, &timings, rules);
-            let start = waits.get(&j.ticket).map_or("?".into(), |w| format!("~{}", human(*w)));
-            let star = if first.contains(&j.agent) { " (priority)" } else { "" };
-            let _ = writeln!(
-                s,
-                "  {:<5} {:<6} {}  starts in {start}, takes ~{}{star}",
-                j.ticket,
-                j.agent,
-                j.line(),
-                human(est.secs)
-            );
-            if let Some(w) = &j.waiting {
-                let _ = writeln!(s, "        {w}");
-            }
-        }
-    }
-    let mut done: Vec<&Job> = jobs.iter().filter(|j| j.status.done()).collect();
-    done.sort_by(|a, b| b.finished.partial_cmp(&a.finished).unwrap_or(std::cmp::Ordering::Equal));
-    if !done.is_empty() {
-        s.push_str("\nrecent:\n");
-        for j in done.iter().take(rules.runner.board_recent) {
-            let took = j.finished.zip(j.started).map_or("-".into(), |(f, st)| human(f - st));
-            let png = if j.pngs.is_empty() { String::new() } else { format!(", {} png", j.pngs.len()) };
-            let _ = writeln!(
-                s,
-                "  {:<5} {:<6} {}  {} (exit {}) {took}{png}, {} ago",
-                j.ticket,
-                j.agent,
-                j.line(),
-                j.status.word(),
-                j.exit.as_deref().unwrap_or("-"),
-                human(now - j.finished.unwrap_or(now))
-            );
-        }
-    }
+    running_section(&mut s, &jobs, &timings, rules, now);
+    queued_section(&mut s, store, &jobs, &timings, rules, now);
+    recent_section(&mut s, &jobs, rules, now);
     s
+}
+
+fn hold_line(s: &mut String, store: &Store, rules: &Rules, now: f64) {
+    let Some(h) = store.hold(rules.hold.max_s, now) else {
+        s.push_str("hold: off\n");
+        return;
+    };
+    let lanes = if rules.hold.lanes.is_empty() { "all".into() } else { rules.hold.lanes.join(", ") };
+    let _ = writeln!(
+        s,
+        "HOLD on for {} by {}: {} (stops lanes {lanes}; running jobs finish; `{} go` lifts it)",
+        human(now - h.since),
+        h.by,
+        h.reason,
+        cmd()
+    );
+}
+
+fn runner_lines(s: &mut String, rules: &Rules, runner: Option<i32>) {
+    match runner {
+        Some(pid) => {
+            let _ = writeln!(s, "runner: running (pid {pid})");
+        }
+        None => {
+            let _ = writeln!(s, "runner: not running (the next `{} submit` starts it)", cmd());
+        }
+    }
+    for (pid, line) in crate::outside::now_running(&rules.outside, runner) {
+        let owners = rules.outside.owner_flags.iter().any(|f| line.split_whitespace().any(|w| w == f));
+        let whose = if owners { " (the owner's)" } else { "" };
+        let _ = writeln!(s, "outside the queue{whose}: pid {pid}: {line}");
+    }
+}
+
+fn running_section(s: &mut String, jobs: &[Job], timings: &[Timing], rules: &Rules, now: f64) {
+    let active: Vec<&Job> = jobs.iter().filter(|j| j.status.active()).collect();
+    if active.is_empty() {
+        return;
+    }
+    s.push_str("\nrunning:\n");
+    for j in active {
+        let est = estimate::of(j, timings, rules);
+        let elapsed = now - j.started.unwrap_or(now);
+        let _ = writeln!(
+            s,
+            "  {:<5} {:<6} {} [{}] {} of ~{}",
+            j.ticket,
+            j.agent,
+            j.line(),
+            j.status.word(),
+            human(elapsed),
+            human(est.secs)
+        );
+    }
+}
+
+fn queued_section(s: &mut String, store: &Store, jobs: &[Job], timings: &[Timing], rules: &Rules, now: f64) {
+    let first = crate::priority::Grants::load(store).first(now);
+    let queued = plan::order(jobs, rules, &first);
+    if queued.is_empty() {
+        return;
+    }
+    let waits = all_waits(jobs, rules, timings, &first, now);
+    s.push_str("\nqueued:\n");
+    for j in queued {
+        let est = estimate::of(j, timings, rules);
+        let start = waits.get(&j.ticket).map_or("?".into(), |w| format!("~{}", human(*w)));
+        let star = if first.contains(&j.agent) { " (priority)" } else { "" };
+        let _ = writeln!(
+            s,
+            "  {:<5} {:<6} {}  starts in {start}, takes ~{}{star}",
+            j.ticket,
+            j.agent,
+            j.line(),
+            human(est.secs)
+        );
+        if let Some(w) = &j.waiting {
+            let _ = writeln!(s, "        {w}");
+        }
+    }
+}
+
+fn recent_section(s: &mut String, jobs: &[Job], rules: &Rules, now: f64) {
+    let mut done: Vec<&Job> = jobs.iter().filter(|j| j.status.done()).collect();
+    if done.is_empty() {
+        return;
+    }
+    done.sort_by(|a, b| b.finished.partial_cmp(&a.finished).unwrap_or(std::cmp::Ordering::Equal));
+    s.push_str("\nrecent:\n");
+    for j in done.iter().take(rules.runner.board_recent) {
+        let took = j.finished.zip(j.started).map_or("-".into(), |(f, st)| human(f - st));
+        let png = if j.pngs.is_empty() { String::new() } else { format!(", {} png", j.pngs.len()) };
+        let _ = writeln!(
+            s,
+            "  {:<5} {:<6} {}  {} (exit {}) {took}{png}, {} ago",
+            j.ticket,
+            j.agent,
+            j.line(),
+            j.status.word(),
+            j.exit.as_deref().unwrap_or("-"),
+            human(now - j.finished.unwrap_or(now))
+        );
+    }
 }
 
 fn claims_section(s: &mut String, claims: &Claims, now: f64) {
@@ -135,7 +154,7 @@ fn claims_section(s: &mut String, claims: &Claims, now: f64) {
         let _ = writeln!(s, "  {agent:<6} next: {} {when}", p.what);
     }
     for (a, b) in claims.conflicts() {
-        let _ = writeln!(s, "  WARNING: {} claims {} and {} claims {}: they overlap", a.agent, a.path, b.agent, b.path);
+        let _ = writeln!(s, "  {}", overlap_warning(a, b));
     }
 }
 
@@ -144,7 +163,7 @@ fn claims_section(s: &mut String, claims: &Claims, now: f64) {
 pub fn all_waits(
     jobs: &[Job],
     rules: &Rules,
-    timings: &[crate::store::Timing],
+    timings: &[Timing],
     first: &BTreeSet<String>,
     now: f64,
 ) -> BTreeMap<String, f64> {
@@ -156,4 +175,9 @@ pub fn all_waits(
         out.extend(estimate::waits(&running, &queued, timings, rules, l.slots, now));
     }
     out
+}
+
+/// The warning for two agents' claims on overlapping paths.
+pub fn overlap_warning(a: &crate::claims::Claim, b: &crate::claims::Claim) -> String {
+    format!("WARNING: {} claims {} and {} claims {}: they overlap", a.agent, a.path, b.agent, b.path)
 }

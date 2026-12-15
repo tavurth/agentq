@@ -64,6 +64,18 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A file's text, removed as it is read: notices are told once.
+pub fn take_file(path: &Path) -> String {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let _ = fs::remove_file(path);
+    text
+}
+
+/// A file's modification time in Unix seconds; 0 when the system cannot say.
+pub fn mtime(meta: &fs::Metadata) -> f64 {
+    meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64())
+}
+
 /// Appended to the file, made if absent; a failure is ignored, as for a log line.
 pub fn append(path: &Path, text: &str) {
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
@@ -96,19 +108,20 @@ impl Store {
         Guard(f)
     }
 
-    pub fn next_ticket(&self, _g: &Guard) -> String {
-        let path = self.root.join("next_ticket");
-        let n: u64 = fs::read_to_string(&path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(1);
-        write_atomic(&path, (n + 1).to_string().as_bytes()).expect("next_ticket writes");
-        format!("t{n}")
+    pub fn next_ticket(&self, g: &Guard) -> String {
+        self.next_number(g, "next_ticket", "t")
     }
 
     /// Batches are counted apart from tickets: `b1`, `b2`, ...
-    pub fn next_batch(&self, _g: &Guard) -> String {
-        let path = self.root.join("next_batch");
+    pub fn next_batch(&self, g: &Guard) -> String {
+        self.next_number(g, "next_batch", "b")
+    }
+
+    fn next_number(&self, _g: &Guard, file: &str, prefix: &str) -> String {
+        let path = self.root.join(file);
         let n: u64 = fs::read_to_string(&path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(1);
-        write_atomic(&path, (n + 1).to_string().as_bytes()).expect("next_batch writes");
-        format!("b{n}")
+        write_atomic(&path, (n + 1).to_string().as_bytes()).unwrap_or_else(|e| panic!("{file} writes: {e}"));
+        format!("{prefix}{n}")
     }
 
     fn job_path(&self, ticket: &str) -> PathBuf {

@@ -10,7 +10,7 @@ use crate::claims::Claims;
 use crate::config::{Kind, Mode};
 use crate::exec::RunSpec;
 use crate::fingerprint;
-use crate::job::{Job, Status};
+use crate::job::Job;
 use crate::runner::{binary_state, Runner};
 use crate::store::append;
 
@@ -69,12 +69,7 @@ pub fn run(r: &Runner, ticket: &str, notes: &[String]) {
         match crate::extension::of(&r.exts, kind) {
             Some(ext) => return ext.run(r, &job, kind, notes),
             None => {
-                let why = format!(
-                    "no handler {:?} in this build of {}",
-                    kind.handler.as_deref().unwrap_or_default(),
-                    crate::names::cmd()
-                );
-                r.finish(ticket, &crate::exec::Exit::NotRun(why), notes.to_vec());
+                r.finish(ticket, &crate::exec::Exit::NotRun(crate::extension::missing(kind)), notes.to_vec());
                 return;
             }
         }
@@ -92,17 +87,8 @@ pub fn run(r: &Runner, ticket: &str, notes: &[String]) {
     let (program, args) = match (kind.mode, &kind.binary) {
         (Mode::Binary, Some(b)) => {
             let path = b.path();
-            let record = fingerprint::records(&r.store).remove(&path);
-            let (_, valid) = binary_state(&r.root.join(&path), record.as_ref().map(|x| x.built_at));
-            let fp = match (record, valid) {
-                (Some(x), true) => x.fingerprint,
-                _ => "unrecorded (built outside the queue)".into(),
-            };
-            let rebuilt = job.rebuilt;
-            own.push(format!(
-                "ran on {path}, fingerprint {fp}, {}",
-                if rebuilt { "built for it" } else { "no rebuild needed" }
-            ));
+            let fp = recorded_fingerprint(r, &path);
+            own.push(ran_on(&path, &fp, job.rebuilt));
             r.store.update(ticket, |j| j.fingerprint = Some(fp));
             (r.root.join(path).to_string_lossy().to_string(), args)
         }
@@ -130,6 +116,20 @@ pub fn run(r: &Runner, ticket: &str, notes: &[String]) {
     }
     r.store.update(ticket, |j| j.pngs = pngs.iter().map(|p| p.to_string_lossy().into()).collect());
     r.finish(ticket, &exit, own);
+}
+
+/// The fingerprint the queue recorded for the binary at `path`, while it is
+/// still that build.
+pub fn recorded_fingerprint(r: &Runner, path: &str) -> String {
+    let record = fingerprint::records(&r.store).remove(path);
+    let (_, valid) = binary_state(&r.root.join(path), record.as_ref().map(|x| x.built_at));
+    record.filter(|_| valid).map_or_else(|| "unrecorded (built outside the queue)".into(), |x| x.fingerprint)
+}
+
+/// The note on what binary a job ran on.
+pub fn ran_on(path: &str, fingerprint: &str, rebuilt: bool) -> String {
+    let how = if rebuilt { "built for it" } else { "no rebuild needed" };
+    format!("ran on {path}, fingerprint {fingerprint}, {how}")
 }
 
 /// Why the binary built for a job is no longer that build: rebuilt since
@@ -167,9 +167,7 @@ pub fn send_back(r: &Runner, ticket: &str, why: &str) -> bool {
         j.rechecked = true;
         j.rebuilt = false;
         j.built_in = None;
-        j.status = Status::Queued;
-        j.started = None;
-        j.batch = None;
+        j.requeue();
         j.notes.push(format!("{why}: sent back to the freshness check before running"));
         sent = true;
     });
@@ -224,12 +222,7 @@ fn walk(dir: &Path, since: f64, exts: &[String], out: &mut Vec<PathBuf>) {
             walk(&p, since, exts, out);
             continue;
         }
-        let new = e
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-            .is_some_and(|d| d.as_secs_f64() >= since);
+        let new = e.metadata().is_ok_and(|m| crate::store::mtime(&m) >= since);
         if new && p.extension().is_some_and(|x| exts.iter().any(|e| x == e.as_str())) {
             out.push(p);
         }

@@ -81,8 +81,7 @@ impl Runner {
     /// tier 4), looked at again after two seconds; owners told of new faults.
     pub fn readiness(&self) -> (Vec<String>, Vec<Block>) {
         let mut a = self.auto.lock().expect("readiness lock");
-        if let Some((at, changed, blocks)) = a.as_ref().filter(|(at, _, _)| now() - at < 2.0) {
-            let _ = at;
+        if let Some((_, changed, blocks)) = a.as_ref().filter(|(at, _, _)| now() - at < 2.0) {
             return (changed.clone(), blocks.clone());
         }
         let changed = (self.changed)();
@@ -143,7 +142,16 @@ impl Runner {
         }
         match action {
             Action::Cargo { sub, tickets, packages, shape, exact, notes } => {
-                crate::runner::cargo::run(self, &batch, &sub, &tickets, &packages, &shape, exact, &notes)
+                let b = cargo::CargoBatch {
+                    id: &batch,
+                    sub: &sub,
+                    tickets: &tickets,
+                    packages: &packages,
+                    shape: &shape,
+                    exact,
+                    notes: &notes,
+                };
+                cargo::run(self, &b)
             }
             Action::Build { binaries, release, tickets, notes } => {
                 crate::runner::build::run(self, &batch, &binaries, release, &tickets, &notes)
@@ -196,9 +204,7 @@ impl Runner {
             .collect();
         for tk in tickets {
             self.store.update(tk, |j| {
-                j.status = Status::Queued;
-                j.started = None;
-                j.batch = None;
+                j.requeue();
                 j.waiting = Some(format!("waiting on {}", why.join(", ")));
             });
         }
@@ -294,10 +300,5 @@ pub fn binary_state(path: &Path, built_at: Option<f64>) -> (bool, bool) {
     let Ok(meta) = std::fs::metadata(path) else {
         return (false, false);
     };
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0.0, |d| d.as_secs_f64());
-    (true, built_at.is_some_and(|b| mtime <= b + 2.0))
+    (true, built_at.is_some_and(|b| crate::store::mtime(&meta) <= b + 2.0))
 }

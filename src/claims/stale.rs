@@ -18,7 +18,7 @@ use crate::claims::Claims;
 use crate::config::ClaimRules;
 use crate::estimate::human;
 use crate::job::{Job, Status};
-use crate::store::Store;
+use crate::store::{mtime, take_file, Store};
 
 /// One claim as the sweep sees it.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,10 +68,6 @@ impl Released {
             human(self.past_deadline_s)
         )
     }
-}
-
-fn mtime(meta: &fs::Metadata) -> f64 {
-    meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// The latest change under `path` (a file, or a folder walked without
@@ -212,9 +208,11 @@ pub fn released_since(store: &Store, after: f64) -> Vec<Released> {
 
 /// The agent's releases not yet told, as lines to append; cleared as read.
 pub fn notices_for(store: &Store, agent: &str) -> String {
-    let path = store.path(&format!("notices/{agent}.released"));
-    let text = fs::read_to_string(&path).unwrap_or_default();
-    let _ = fs::remove_file(path);
+    notice_lines(&take_file(&store.path(&format!("notices/{agent}.released"))))
+}
+
+/// Each line of a notices file as a line to append to a command's output.
+pub fn notice_lines(text: &str) -> String {
     text.lines().map(|l| format!("\nnotice: {l}")).collect()
 }
 

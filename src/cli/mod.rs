@@ -30,15 +30,17 @@ pub fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
 
 /// `--agent NAME`, else the environment's `{PREFIX}_AGENT`.
 pub fn agent(args: &mut Vec<String>) -> Result<String, String> {
-    take_flag(args, "--agent")
-        .or_else(|| env("AGENT"))
-        .filter(|a| !a.trim().is_empty())
-        .ok_or_else(|| format!("say who you are: --agent NAME (or {})", env_var("AGENT")))
+    asker(args).ok_or_else(|| format!("say who you are: --agent NAME (or {})", env_var("AGENT")))
 }
 
 /// The agent a command comes from, if it says (`--agent`, or the environment).
 pub fn asker(args: &mut Vec<String>) -> Option<String> {
     take_flag(args, "--agent").or_else(|| env("AGENT")).filter(|a| !a.trim().is_empty())
+}
+
+/// `flag VALUE` when there is a value, for a command line replayed later.
+pub fn flag_words(flag: &str, value: Option<&String>) -> Vec<String> {
+    value.map(|v| vec![flag.to_string(), v.clone()]).unwrap_or_default()
 }
 
 /// Checks a request against its kind's rules; the job to queue.
@@ -215,18 +217,12 @@ pub fn cancel(store: &Store, ticket: &str) -> Result<String, String> {
 /// when the config says (`owner.gated` holds `hold`).
 pub fn hold(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String, String> {
     let asker = asker(&mut args);
-    let reason =
-        take_flag(&mut args, "--reason").unwrap_or_else(
-            || {
-                if args.is_empty() {
-                    "held".into()
-                } else {
-                    args.join(" ")
-                }
-            },
-        );
+    let reason = take_flag(&mut args, "--reason").unwrap_or_else(|| match args.is_empty() {
+        true => "held".into(),
+        false => args.join(" "),
+    });
     let mut replay = vec!["hold".to_string(), "--reason".into(), reason.clone()];
-    replay.extend(asker.iter().flat_map(|a| ["--agent".to_string(), a.clone()]));
+    replay.extend(flag_words("--agent", asker.as_ref()));
     let ask = Ask {
         action: "hold".into(),
         agent: asker.clone(),
@@ -248,7 +244,7 @@ pub fn hold(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String,
 pub fn go(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String, String> {
     let asker = asker(&mut args);
     let mut replay = vec!["go".to_string()];
-    replay.extend(asker.iter().flat_map(|a| ["--agent".to_string(), a.clone()]));
+    replay.extend(flag_words("--agent", asker.as_ref()));
     gate.allow(&Ask { action: "go".into(), agent: asker, facts: "lift the hold".into(), words: None, replay })?;
     let _g = store.lock();
     let was = store.hold(0, now());

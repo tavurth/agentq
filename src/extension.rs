@@ -54,6 +54,11 @@ pub trait Extension: Send + Sync {
     }
 }
 
+/// Why a custom kind cannot run in this build.
+pub fn missing(kind: &Kind) -> String {
+    format!("no handler {:?} in this build of {}", kind.handler.as_deref().unwrap_or_default(), crate::names::cmd())
+}
+
 /// The extension handling a kind, by its handler name.
 pub fn of<'a>(exts: &'a [Box<dyn Extension>], kind: &Kind) -> Option<&'a dyn Extension> {
     let name = kind.handler.as_deref()?;

@@ -267,6 +267,11 @@ impl Rules {
         })
     }
 
+    /// Every binary the kinds name, their own and those handlers read.
+    pub fn binaries(&self) -> impl Iterator<Item = &Binary> {
+        self.kinds.values().flat_map(|k| k.binary.iter().chain(&k.also_binaries))
+    }
+
     /// The lane builds run in: the cargo lane, else none.
     pub fn build_lane(&self) -> &str {
         self.cargo.as_ref().map_or("", |c| c.lane.as_str())

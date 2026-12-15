@@ -9,10 +9,9 @@ use std::path::{Path, PathBuf};
 use crate::cargo::attribute;
 use crate::claims::Claims;
 use crate::exec::{Exit, RunSpec};
-use crate::fingerprint;
-use crate::job::{Job, Status};
-use crate::runner::job::{changed_since_built, link_pngs, run_args, send_back};
-use crate::runner::{binary_state, Runner};
+use crate::job::Job;
+use crate::runner::job::{changed_since_built, link_pngs, ran_on, recorded_fingerprint, run_args, send_back};
+use crate::runner::Runner;
 use crate::store::append;
 
 /// One ask's part of the process's output.
@@ -113,9 +112,7 @@ pub fn run(r: &Runner, batch: &str, tickets: &[String], notes: &[String]) {
         }
         return;
     }
-    let record = fingerprint::records(&r.store).remove(&path);
-    let (_, valid) = binary_state(&r.root.join(&path), record.as_ref().map(|x| x.built_at));
-    let fp = record.filter(|_| valid).map_or_else(|| "unrecorded (built outside the queue)".into(), |x| x.fingerprint);
+    let fp = recorded_fingerprint(r, &path);
     let log = dir.join("run.log");
     let spec = RunSpec {
         program: r.root.join(&path).to_string_lossy().into(),
@@ -142,17 +139,12 @@ pub fn run(r: &Runner, batch: &str, tickets: &[String], notes: &[String]) {
             members.len(),
             who.join(", ")
         ));
-        own.push(format!(
-            "ran on {path}, fingerprint {fp}, {}",
-            if job.rebuilt { "built for it" } else { "no rebuild needed" }
-        ));
+        own.push(ran_on(&path, &fp, job.rebuilt));
         let cancelled = r.store.job(&job.ticket).is_some_and(|j| j.cancel) || exit == Exit::Cancelled;
         if !section.started && !cancelled {
             r.store.update(&job.ticket, |j| {
-                j.status = Status::Queued;
+                j.requeue();
                 j.solo = true;
-                j.started = None;
-                j.batch = None;
                 j.notes
                     .push(format!("batch {batch}'s process ended ({exit}) before your ask: queued again to run alone"));
             });

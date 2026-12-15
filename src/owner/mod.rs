@@ -372,10 +372,8 @@ fn notify(store: &Store, agent: &str, line: &str) {
 
 /// The agent's decided requests not yet told, as lines to append; cleared as read.
 pub fn notices_for(store: &Store, agent: &str) -> String {
-    let path = store.path(&format!("notices/{agent}.owner"));
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let _ = std::fs::remove_file(path);
-    text.lines().map(|l| format!("\nnotice: {l}")).collect()
+    let text = crate::store::take_file(&store.path(&format!("notices/{agent}.owner")));
+    crate::claims::stale::notice_lines(&text)
 }
 
 /// Whether the runner can show the owner's dialog, as it last found:

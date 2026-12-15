@@ -132,6 +132,13 @@ impl Job {
         std::iter::once(self.kind.clone()).chain(self.args.iter().cloned()).collect::<Vec<_>>().join(" ")
     }
 
+    /// Back to the queue as if never started.
+    pub fn requeue(&mut self) {
+        self.status = Status::Queued;
+        self.started = None;
+        self.batch = None;
+    }
+
     /// Ends the job with an exit as said and the code if there was one.
     pub fn finish(&mut self, exit: &crate::exec::Exit, now: f64) {
         self.code = exit.code();

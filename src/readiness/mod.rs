@@ -16,7 +16,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::claims::Claims;
-use crate::store::{read_json, write_json, Store};
+use crate::store::{mtime, read_json, take_file, write_json, Store};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -120,10 +120,6 @@ pub fn brackets(text: &str) -> Option<String> {
 #[derive(Default, Serialize, Deserialize)]
 struct ParseCache(BTreeMap<String, (u128, u64, Option<String>)>);
 
-fn mtime_of(meta: &fs::Metadata) -> f64 {
-    meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64())
-}
-
 /// Tiers 1 and 2 over the changed files: the ones not ready. Parses are
 /// cached by mtime and size, so only a file saved again is parsed again.
 pub fn assess(
@@ -144,7 +140,7 @@ pub fn assess(
         if meta.is_dir() {
             continue;
         }
-        let stamp = (mtime_of(&meta) * 1e9) as u128;
+        let stamp = (mtime(&meta) * 1e9) as u128;
         let fault = match cache.0.get(f) {
             Some((m, s, fault)) if *m == stamp && *s == meta.len() => fault.clone(),
             _ => {
@@ -154,7 +150,7 @@ pub fn assess(
                 fault
             }
         };
-        let age = now - mtime_of(&meta);
+        let age = now - mtime(&meta);
         let why = match fault {
             Some(fault) => fault,
             None if age < rules.quiet_s as f64 => {
@@ -189,8 +185,5 @@ pub fn notify(store: &Store, blocks: &[Block]) {
 
 /// The agent's notices, cleared as read.
 pub fn take_notices(store: &Store, agent: &str) -> String {
-    let path = store.path(&format!("notices/{agent}"));
-    let text = fs::read_to_string(&path).unwrap_or_default();
-    let _ = fs::remove_file(path);
-    text
+    take_file(&store.path(&format!("notices/{agent}")))
 }

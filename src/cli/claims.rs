@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::board::overlap_warning;
 use crate::claims::{normalize, Claims, Plan};
 use crate::cli::{agent, take_flag};
 use crate::config::Rules;
@@ -37,10 +38,7 @@ pub fn claim(store: &Store, root: &Path, mut args: Vec<String>) -> Result<String
     out.push_str(&crate::claims::stale::notices_for(store, &who));
     out.push_str(&crate::owner::notices_for(store, &who));
     for (a, b) in c.conflicts().iter().filter(|(a, b)| a.agent == who || b.agent == who) {
-        out.push_str(&format!(
-            "\nWARNING: {} claims {} and {} claims {}: they overlap",
-            a.agent, a.path, b.agent, b.path
-        ));
+        out.push_str(&format!("\n{}", overlap_warning(a, b)));
     }
     Ok(out)
 }
@@ -90,10 +88,7 @@ pub fn list(store: &Store) -> String {
         ));
     }
     for (a, b) in c.conflicts() {
-        s.push_str(&format!(
-            "WARNING: {} claims {} and {} claims {}: they overlap\n",
-            a.agent, a.path, b.agent, b.path
-        ));
+        s.push_str(&format!("{}\n", overlap_warning(a, b)));
     }
     if s.is_empty() {
         s.push_str("no claims\n");
@@ -107,10 +102,9 @@ pub fn show_fingerprint(store: &Store, rules: &Rules, root: &Path, name: &str) -
         return Err("fingerprints are of cargo binaries: the config has no [cargo] section".into());
     }
     let bin = rules
-        .kinds
-        .values()
-        .flat_map(|k| k.binary.iter().chain(k.also_binaries.iter()).cloned())
+        .binaries()
         .find(|b| b.bin == name || b.path() == name)
+        .cloned()
         .or_else(|| rules.kinds.get(name).and_then(|k| k.binary.clone()))
         .ok_or_else(|| format!("no binary {name:?} in the config (a kind or a binary name)"))?;
     let graph = Graph::load(root)?;
