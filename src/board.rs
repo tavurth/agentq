@@ -21,6 +21,9 @@ pub fn render(store: &Store, rules: &Rules, exts: &[Box<dyn Extension>], now: f6
     for line in exts.iter().flat_map(|e| e.board(store, now)) {
         let _ = writeln!(s, "{line}");
     }
+    for line in crate::switch::board_lines(store, rules, now) {
+        let _ = writeln!(s, "{line}");
+    }
     if let Some(line) = crate::priority::board_line(store, now) {
         let _ = writeln!(s, "{line}");
     }

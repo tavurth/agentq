@@ -52,11 +52,13 @@ pub struct Kind {
     #[serde(default)]
     pub cargo: Option<String>,
     /// Mode script: the command. `{args}` stands for the request's
-    /// arguments (appended when absent), `{root}`, `{ticket}` and
-    /// `{results}` for the project root, the ticket and its results folder.
+    /// arguments (appended when absent), `{root}`, `{ticket}`, `{results}`
+    /// and `{binary}` for the project root, the ticket, its results folder
+    /// and the kind's binary.
     #[serde(default)]
     pub command: Vec<String>,
-    /// The binary in mode binary; any binary a custom handler runs.
+    /// The binary in mode binary; the binary a script or custom handler
+    /// runs, built first like a binary kind's.
     #[serde(default)]
     pub binary: Option<Binary>,
     /// Freshness of `binary` whatever the request asks (`any`: a custom
@@ -104,6 +106,10 @@ pub struct Kind {
     /// Mode binary: queued requests run together in one process.
     #[serde(default)]
     pub batch: Option<BatchRule>,
+    /// Under a hold, a queued job of the kind waits whatever its lane unless
+    /// its request carries one of these flags.
+    #[serde(default)]
+    pub hold_unless: Vec<String>,
     /// Said after a request of the kind is queued.
     #[serde(default)]
     pub hint: Option<String>,
@@ -186,6 +192,19 @@ impl Kind {
 
     /// Whether it runs on a built binary (and may wait for its build).
     pub fn on_binary(&self) -> bool {
-        self.mode == Mode::Binary || (self.mode == Mode::Custom && self.binary.is_some())
+        match self.mode {
+            Mode::Binary => true,
+            Mode::Script | Mode::Custom => self.binary.is_some(),
+            Mode::Cargo => false,
+        }
+    }
+
+    /// Why a queued job of the kind waits under a hold in any lane: it
+    /// carries none of `hold_unless`.
+    pub fn held_anyway(&self, args: &[String]) -> Option<String> {
+        if self.hold_unless.is_empty() || self.hold_unless.iter().any(|f| args.contains(f)) {
+            return None;
+        }
+        Some(format!("it runs under a hold only with {}", self.hold_unless.join(" or ")))
     }
 }

@@ -43,6 +43,9 @@ pub struct Rules {
     #[serde(default)]
     pub defaults: Defaults,
     pub kinds: BTreeMap<String, Kind>,
+    /// The owner's switches (`switch NAME on|off`), told to every job.
+    #[serde(default)]
+    pub switches: BTreeMap<String, Switch>,
     /// Each extension's own settings, by its name, read by the extension.
     #[serde(default)]
     pub extensions: BTreeMap<String, toml::Table>,
@@ -203,6 +206,14 @@ pub struct OutsideRules {
     pub owner_flags: Vec<String>,
 }
 
+/// An on/off choice of the owner's that jobs read (`{PREFIX}_SWITCH_NAME`).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Switch {
+    /// What turning it on lets jobs do, for the board and the owner's dialog.
+    pub about: String,
+}
+
 /// What a kind takes when it does not say.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -332,7 +343,7 @@ impl Rules {
                 }
                 Mode::Binary if k.binary.is_none() => Some("mode binary wants a [kinds.NAME.binary]"),
                 Mode::Custom if k.handler.is_none() => Some("mode custom wants a handler"),
-                Mode::Custom if k.binary.is_some() && !cargo => Some("a binary wants a [cargo] section"),
+                Mode::Custom | Mode::Script if k.binary.is_some() && !cargo => Some("a binary wants a [cargo] section"),
                 Mode::Script if k.command.is_empty() => Some("mode script wants a command"),
                 _ if k.batchable && k.mode != Mode::Cargo => Some("only mode cargo merges (batchable)"),
                 _ if k.batch.is_some() && k.mode != Mode::Binary => Some("only mode binary runs asks together (batch)"),
@@ -349,6 +360,9 @@ impl Rules {
             if let Some(n) = &k.binary_needs {
                 crate::needs::Needs::parse(n).map_err(|e| format!("kinds.{name}.binary_needs: {e}"))?;
             }
+        }
+        if let Some(bad) = self.switches.keys().find(|n| !crate::switch::valid_name(n)) {
+            return Err(format!("switches.{bad}: a switch's name is lowercase letters, digits and _"));
         }
         for (name, l) in &self.lanes {
             if l.slots == 0 {

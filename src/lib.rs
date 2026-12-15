@@ -27,6 +27,7 @@ pub mod priority;
 pub mod readiness;
 pub mod runner;
 pub mod store;
+pub mod switch;
 
 /// The path of `append` before it moved to [`store`], kept for existing users.
 #[doc(hidden)]

@@ -235,10 +235,10 @@ pub fn plan(lane: &str, ctx: &Ctx) -> Plan {
     out
 }
 
-/// A job its kind's handler keeps waiting under a hold in any lane: why.
+/// A job its kind (`hold_unless`) or its handler keeps waiting under a hold in any lane: why.
 fn held_anyway(job: &Job, ctx: &Ctx) -> Option<String> {
     let kind = ctx.rules.kinds.get(&job.kind)?;
-    crate::extension::of(ctx.exts, kind)?.held(job, kind)
+    kind.held_anyway(&job.args).or_else(|| crate::extension::of(ctx.exts, kind)?.held(job, kind))
 }
 
 fn cargo_action(first: &Job, ready: &[(&Job, Option<String>)], ctx: &Ctx) -> Action {

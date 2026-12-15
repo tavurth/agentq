@@ -12,6 +12,17 @@
   agent's words stay on the board and in `requests`.
 - Touch ID's "not interactive" error leaves the request waiting instead of
   counting as a refusal.
+- Generic hooks for a project's own handler program: script and binary
+  jobs are told their request, results and state folders, the hold, the
+  switches and how their `--needs` stands against `also_binaries` in
+  `{PREFIX}_JOB_*` variables, and lines written to `{results}/notes` become
+  their notes. A script kind may run on a `binary` (`{binary}` in its
+  command), built first like a binary kind's.
+- `hold_unless`: a kind whose jobs wait under any hold unless the request
+  carries one of these flags.
+- The owner's switches: `[switches.NAME]` and `switch NAME on|off`, gated
+  as `switch NAME on` / `off`, shown on the board, told to every job.
+- The config reference moved to `docs/config.md`.
 - Fixed: a path beside the root whose name starts with the root's
   (`/repo-utils` beside `/repo`) lost its first characters in claims, crate
   folders and compile errors.

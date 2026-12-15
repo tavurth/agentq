@@ -5,6 +5,7 @@
 pub mod batch;
 pub mod build;
 pub mod cargo;
+pub mod env;
 pub mod job;
 pub mod serve;
 pub mod slots;

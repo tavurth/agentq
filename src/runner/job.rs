@@ -28,13 +28,15 @@ pub fn run_args(kind: &Kind, args: &[String]) -> (Vec<String>, bool) {
 }
 
 /// A script's command line: `{args}` replaced by the request's arguments
-/// (appended when absent), `{root}`, `{ticket}` and `{results}` filled in;
+/// (appended when absent), `{root}`, `{ticket}`, `{results}` and `{binary}` filled in;
 /// a program with a `/` is from the root.
 pub fn script_line(kind: &Kind, args: &[String], root: &Path, ticket: &str, results: &Path) -> (String, Vec<String>) {
+    let binary = kind.binary.as_ref().map(|b| b.path()).unwrap_or_default();
     let fill = |w: &str| {
         w.replace("{root}", &root.to_string_lossy())
             .replace("{ticket}", ticket)
             .replace("{results}", &results.to_string_lossy())
+            .replace("{binary}", &binary)
     };
     let mut words: Vec<String> = Vec::new();
     let mut placed = false;
@@ -98,7 +100,7 @@ pub fn run(r: &Runner, ticket: &str, notes: &[String]) {
         program,
         args,
         cwd: r.root.clone(),
-        env: kind.env(),
+        env: [kind.env(), crate::runner::env::job_env(r, &job, kind)].concat(),
         timeout_s: kind.timeout_s(),
         log: log.clone(),
         stdout: None,
@@ -108,6 +110,7 @@ pub fn run(r: &Runner, ticket: &str, notes: &[String]) {
     let started = job.started.unwrap_or_else(crate::store::now);
     let exit = r.exec.run(&spec);
     append(&log, &format!("== exit: {exit}\n"));
+    own.extend(crate::runner::env::notes_written(r, ticket));
     let pngs = collect_pngs(r, kind, &job.args, started, &r.store.results(ticket).join("png"));
     if !exit.passed() && r.rules.cargo.is_some() {
         let text = fs::read_to_string(&log).unwrap_or_default();

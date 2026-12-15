@@ -66,6 +66,7 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
   {c} approve ID / {c} refuse ID [--why W]   the owner, at their terminal: decide a request
   {c} hold [--reason WHY]        nothing new starts (running jobs finish); `{c} go` lifts it
   {c} go
+  {c} switch [NAME [on|off]]     the owner's switches, which jobs read; setting one may need the owner
   {c} claim --agent NAME PATHS... [--next WHAT --in 15m]   unready until `{c} ready`
   {c} ready --agent NAME [PATHS] your files there are whole: builds may read them
   {c} unready --agent NAME [PATHS]
@@ -255,6 +256,11 @@ pub fn dispatch(
             .map(|(n, k)| format!("{n:<14} [{}] {}", k.lane(), k.about))
             .collect::<Vec<_>>()
             .join("\n")),
+        "switch" => {
+            let out = crate::switch::command(store, rules, &gate, args, now());
+            ask_through_runner(store, root);
+            ok(out?)
+        }
         "hold" => ok(cli::hold(store, &gate, args)?),
         "go" => ok(cli::go(store, &gate, args)?),
         "claim" => ok(cli_claims::claim(store, root, args)?),
