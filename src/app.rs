@@ -1,0 +1,264 @@
+//! The command line: the config found and read, then one command run. The
+//! `agentq` binary finds its config itself; a project with its own
+//! extensions builds a small binary that calls `main_with`.
+
+use std::path::{Path, PathBuf};
+
+use crate::config::Rules;
+use crate::exec::RealExec;
+use crate::extension::{Cx, Extension};
+use crate::graph::Graph;
+use crate::names::{cmd, env, env_var};
+use crate::owner::requests::Request;
+use crate::owner::Gate;
+use crate::runner::{Runner, Served};
+use crate::store::{now, Store};
+use crate::{board, cli, cli_claims};
+
+pub struct Setup {
+    /// The project's root: paths in claims and the config are from here.
+    pub root: PathBuf,
+    pub config: PathBuf,
+    pub extensions: Vec<Box<dyn Extension>>,
+}
+
+/// The config's file name, looked for in the folder and its parents.
+pub const CONFIG: &str = "agentq.toml";
+
+impl Setup {
+    /// `--config PATH`, else `AGENTQ_CONFIG`, else `agentq.toml` here or in a
+    /// parent folder; the root is the config's folder.
+    pub fn discover(args: &mut Vec<String>) -> Result<Setup, String> {
+        let given = cli::take_flag(args, "--config").or_else(|| std::env::var("AGENTQ_CONFIG").ok()).map(PathBuf::from);
+        let config = match given {
+            Some(c) => c,
+            None => {
+                let here = std::env::current_dir().map_err(|e| e.to_string())?;
+                here.ancestors().map(|d| d.join(CONFIG)).find(|p| p.is_file()).ok_or_else(|| {
+                    format!("no {CONFIG} here or in a parent folder (or give --config PATH); see the README")
+                })?
+            }
+        };
+        let config = std::fs::canonicalize(&config).map_err(|e| format!("{}: {e}", config.display()))?;
+        let root = config.parent().map(Path::to_path_buf).unwrap_or_default();
+        Ok(Setup { root, config, extensions: Vec::new() })
+    }
+}
+
+fn usage(exts: &[Box<dyn Extension>]) -> String {
+    let c = cmd();
+    let mut s = format!(
+        "{c}: the agents' job queue
+  {c} submit --agent NAME [--needs built|any|crates=A,B|fingerprint=H] KIND [ARGS]
+                                 queue a job; prints its ticket first, then its ETA
+  {c} wait TICKET [--timeout S]  wait for it; its result; exits with its code
+  {c} result TICKET              its result now (status, exit, log, files, notes)
+  {c} log TICKET                 its whole log
+  {c} cancel TICKET              drop it, or stop it if running
+  {c} board                      hold, runner, claims, requests, running, queued with ETAs, recent
+  {c} kinds                      the job kinds in the config
+  {c} notices --agent NAME       your files found not ready, released claims, decided requests (read once)
+  {c} priority AGENT [--for 30m] the owner: AGENT's jobs start first (ends by itself)
+  {c} priority --agent ME --for 30m --why WHY   an agent asks the owner for its own priority
+  {c} priority off [AGENT]       the owner ends it; an agent may end its own (--agent NAME)
+  {c} priority                   who has it, until when
+  {c} requests                   requests put to the owner, the last day
+  {c} approve ID / {c} refuse ID [--why W]   the owner, at their terminal: decide a request
+  {c} hold [--reason WHY]        nothing new starts (running jobs finish); `{c} go` lifts it
+  {c} go
+  {c} claim --agent NAME PATHS... [--next WHAT --in 15m]   unready until `{c} ready`
+  {c} ready --agent NAME [PATHS] your files there are whole: builds may read them
+  {c} unready --agent NAME [PATHS]
+  {c} release --agent NAME [PATHS]   drop claims (all, and your plan, with no paths)
+  {c} claims [--stale]           who claims what; --stale: when each would be released
+  {c} fingerprint KIND|BINARY    a binary's sources now and its last build (cargo)
+  {c} run                        the runner (started by submit when none runs)
+  {c} prune                      drop logs past the config's age (collected files stay)"
+    );
+    for line in exts.iter().flat_map(|e| e.usage()) {
+        s.push_str(&format!("\n  {line}"));
+    }
+    s
+}
+
+/// Reads the config, runs the command in the process's arguments, exits.
+pub fn main_with(setup: Setup) -> ! {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let _ = cli::take_flag(&mut args, "--config");
+    // The runner `submit` starts reads the same config.
+    std::env::set_var("AGENTQ_CONFIG", &setup.config);
+    let rules = match Rules::load(&setup.config) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    crate::names::set(&rules.project.command, &rules.project.env_prefix);
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
+        println!("{}", usage(&setup.extensions));
+        std::process::exit(0);
+    }
+    let command = args.remove(0);
+    let code = match run(setup, rules, &command, args) {
+        Ok((text, code)) => {
+            if !text.is_empty() {
+                println!("{text}");
+            }
+            code
+        }
+        Err(e) => {
+            eprintln!("{} {command}: {e}", cmd());
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+/// The state folder: `{PREFIX}_DIR`, else the config's `project.state_dir`.
+pub fn state_dir(root: &Path, rules: &Rules) -> PathBuf {
+    env("DIR").map(PathBuf::from).unwrap_or_else(|| root.join(&rules.project.state_dir))
+}
+
+/// What every command but the runner shares.
+pub struct Env<'a> {
+    pub root: &'a Path,
+    pub rules: &'a Rules,
+    pub store: &'a Store,
+    pub exts: &'a [Box<dyn Extension>],
+}
+
+fn run(setup: Setup, rules: Rules, command: &str, args: Vec<String>) -> Result<(String, i32), String> {
+    let store = Store::open(&state_dir(&setup.root, &rules))?;
+    for k in rules.kinds.values().filter(|k| k.handler.is_some()) {
+        if crate::extension::of(&setup.extensions, k).is_none() {
+            return Err(format!(
+                "no handler {:?} in this build of {}",
+                k.handler.as_deref().unwrap_or_default(),
+                cmd()
+            ));
+        }
+    }
+    if matches!(command, "run" | "prune") {
+        return serve(setup, rules, store, command == "prune");
+    }
+    let env = Env { root: &setup.root, rules: &rules, store: &store, exts: &setup.extensions };
+    dispatch(&env, command, args, None)
+}
+
+fn serve(setup: Setup, rules: Rules, store: Store, prune: bool) -> Result<(String, i32), String> {
+    let root = setup.root.clone();
+    let graph_root = root.clone();
+    let loader = Box::new(move || Graph::load(&graph_root));
+    let state = store.root.clone();
+    let mut runner = Runner::new(store, rules, &root, Box::new(RealExec), loader);
+    runner.exts = setup.extensions;
+    if prune {
+        runner.prune();
+        return Ok(("pruned".into(), 0));
+    }
+    let text = match runner.serve() {
+        Served::Idle => "runner: idle, exiting".into(),
+        Served::Busy => "runner: another runner holds the lock".into(),
+        Served::Replaced => {
+            let store = Store::open(&state)?;
+            let next = cli::ensure_runner(&store, &root).unwrap_or_else(|| "no new runner started".into());
+            format!("runner: its binary was rebuilt; {next}")
+        }
+    };
+    Ok((text, 0))
+}
+
+fn ticket(args: &[String]) -> Result<&str, String> {
+    args.first().map(String::as_str).ok_or_else(|| "which ticket?".into())
+}
+
+/// One command; `replaying` is set while an approved request runs.
+pub fn dispatch(
+    env: &Env,
+    command: &str,
+    mut args: Vec<String>,
+    replaying: Option<Request>,
+) -> Result<(String, i32), String> {
+    let (root, rules, store) = (env.root, env.rules, env.store);
+    let mut gate = Gate::new(&rules.owner, store)?;
+    gate.replaying = replaying;
+    let ok = |s: String| Ok((s, 0));
+    match command {
+        "submit" => {
+            let mut text = cli::submit(store, rules, env.exts, args)?;
+            if let Some(started) = cli::ensure_runner(store, root) {
+                text.push_str(&format!("\n{started}"));
+            }
+            ok(text)
+        }
+        "wait" => {
+            let timeout = cli::take_flag(&mut args, "--timeout")
+                .map(|t| t.parse::<f64>())
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            let t = ticket(&args)?.to_string();
+            if store.job(&t).is_some_and(|j| !j.status.done()) {
+                cli::ensure_runner(store, root);
+            }
+            cli::wait(store, &t, timeout)
+        }
+        "result" => {
+            let job = store.job(ticket(&args)?).ok_or("no such ticket")?;
+            Ok((cli::result_text(&job, now()), if job.status.done() { cli::exit_of(&job) } else { 3 }))
+        }
+        "log" => {
+            let job = store.job(ticket(&args)?).ok_or("no such ticket")?;
+            let path = store.results(&job.ticket).join("log");
+            ok(std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?)
+        }
+        "cancel" => ok(cli::cancel(store, ticket(&args)?)?),
+        "priority" => ok(crate::priority::command(store, rules, args, &gate, crate::names::env("AGENT"), now())?),
+        "requests" => ok(crate::owner::list(store, now())),
+        "approve" | "refuse" => {
+            let caller = cli::asker(&mut args);
+            let why = cli::take_flag(&mut args, "--why");
+            let id =
+                args.first().ok_or_else(|| format!("{} {command} ID ({} requests lists them)", cmd(), cmd()))?.clone();
+            let replay = |r: &Request| {
+                let (first, rest) = r.replay.split_first().ok_or("the request holds no command")?;
+                dispatch(env, first, rest.to_vec(), Some(r.clone())).map(|(t, _)| t)
+            };
+            ok(crate::owner::decide(&gate, &id, command == "approve", why, caller, &replay)?)
+        }
+        "notices" => {
+            let who = cli::agent(&mut args)?;
+            let text = crate::readiness::take_notices(store, &who)
+                + crate::stale::notices_for(store, &who).trim_start()
+                + crate::owner::notices_for(store, &who).trim_start();
+            ok(if text.is_empty() { format!("no notices for {who}") } else { text })
+        }
+        "board" => ok(board::render(store, rules, env.exts, now())),
+        "kinds" => ok(rules
+            .kinds
+            .iter()
+            .map(|(n, k)| format!("{n:<14} [{}] {}", k.lane(), k.about))
+            .collect::<Vec<_>>()
+            .join("\n")),
+        "hold" => ok(cli::hold(store, &gate, args)?),
+        "go" => ok(cli::go(store, &gate, args)?),
+        "claim" => ok(cli_claims::claim(store, root, args)?),
+        "release" => ok(cli_claims::release(store, root, args)?),
+        "ready" => ok(cli_claims::ready(store, root, args, true)?),
+        "unready" => ok(cli_claims::ready(store, root, args, false)?),
+        "claims" if args.iter().any(|a| a == "--stale") => ok(crate::stale::report(store, root, &rules.claims, now())),
+        "claims" => ok(cli_claims::list(store)),
+        "fingerprint" => ok(cli_claims::show_fingerprint(store, rules, root, ticket(&args)?)?),
+        _ => {
+            let cx = Cx { store, rules, root, gate: &gate, now: now() };
+            match env.exts.iter().find_map(|e| e.command(&cx, command, args.clone())) {
+                Some(r) => ok(r?),
+                None => Err(format!(
+                    "no command {command:?} ({} help lists them; {} names the agent)",
+                    cmd(),
+                    env_var("AGENT")
+                )),
+            }
+        }
+    }
+}

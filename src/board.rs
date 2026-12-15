@@ -1,0 +1,159 @@
+//! The board: the hold, the runner, the claims and their plans, what runs,
+//! what waits and when it starts, and what finished.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+use crate::claims::Claims;
+use crate::config::Rules;
+use crate::estimate::{self, human};
+use crate::extension::Extension;
+use crate::job::Job;
+use crate::names::cmd;
+use crate::plan;
+use crate::store::Store;
+
+pub fn render(store: &Store, rules: &Rules, exts: &[Box<dyn Extension>], now: f64) -> String {
+    let mut s = String::new();
+    match store.hold(rules.hold.max_s, now) {
+        Some(h) => {
+            let _ = writeln!(
+                s,
+                "HOLD on for {} by {}: {} (stops lanes {}; running jobs finish; `{} go` lifts it)",
+                human(now - h.since),
+                h.by,
+                h.reason,
+                if rules.hold.lanes.is_empty() { "all".into() } else { rules.hold.lanes.join(", ") },
+                cmd()
+            );
+        }
+        None => s.push_str("hold: off\n"),
+    }
+    let runner = crate::runner::running(store);
+    match runner {
+        Some(pid) => {
+            let _ = writeln!(s, "runner: running (pid {pid})");
+        }
+        None => {
+            let _ = writeln!(s, "runner: not running (the next `{} submit` starts it)", cmd());
+        }
+    }
+    for (pid, line) in crate::outside::now_running(&rules.outside, runner) {
+        let whose = if rules.outside.owner_flags.iter().any(|f| line.split_whitespace().any(|w| w == f)) {
+            " (the owner's)"
+        } else {
+            ""
+        };
+        let _ = writeln!(s, "outside the queue{whose}: pid {pid}: {line}");
+    }
+    for line in exts.iter().flat_map(|e| e.board(store, now)) {
+        let _ = writeln!(s, "{line}");
+    }
+    if let Some(line) = crate::priority::board_line(store, now) {
+        let _ = writeln!(s, "{line}");
+    }
+    claims_section(&mut s, &Claims::load(store), now);
+    crate::stale::board_section(&mut s, store, now);
+    crate::owner::board_section(&mut s, store, now);
+    let jobs = store.jobs();
+    let timings = store.timings();
+    let active: Vec<&Job> = jobs.iter().filter(|j| j.status.active()).collect();
+    if !active.is_empty() {
+        s.push_str("\nrunning:\n");
+        for j in &active {
+            let est = estimate::of(j, &timings, rules);
+            let el = now - j.started.unwrap_or(now);
+            let _ = writeln!(
+                s,
+                "  {:<5} {:<6} {} [{}] {} of ~{}",
+                j.ticket,
+                j.agent,
+                j.line(),
+                j.status.word(),
+                human(el),
+                human(est.secs)
+            );
+        }
+    }
+    let first = crate::priority::Grants::load(store).first(now);
+    let waits = all_waits(&jobs, rules, &timings, &first, now);
+    let queued = plan::order(&jobs, rules, &first);
+    if !queued.is_empty() {
+        s.push_str("\nqueued:\n");
+        for j in queued {
+            let est = estimate::of(j, &timings, rules);
+            let start = waits.get(&j.ticket).map_or("?".into(), |w| format!("~{}", human(*w)));
+            let star = if first.contains(&j.agent) { " (priority)" } else { "" };
+            let _ = writeln!(
+                s,
+                "  {:<5} {:<6} {}  starts in {start}, takes ~{}{star}",
+                j.ticket,
+                j.agent,
+                j.line(),
+                human(est.secs)
+            );
+            if let Some(w) = &j.waiting {
+                let _ = writeln!(s, "        {w}");
+            }
+        }
+    }
+    let mut done: Vec<&Job> = jobs.iter().filter(|j| j.status.done()).collect();
+    done.sort_by(|a, b| b.finished.partial_cmp(&a.finished).unwrap_or(std::cmp::Ordering::Equal));
+    if !done.is_empty() {
+        s.push_str("\nrecent:\n");
+        for j in done.iter().take(rules.runner.board_recent) {
+            let took = j.finished.zip(j.started).map_or("-".into(), |(f, st)| human(f - st));
+            let png = if j.pngs.is_empty() { String::new() } else { format!(", {} png", j.pngs.len()) };
+            let _ = writeln!(
+                s,
+                "  {:<5} {:<6} {}  {} (exit {}) {took}{png}, {} ago",
+                j.ticket,
+                j.agent,
+                j.line(),
+                j.status.word(),
+                j.exit.as_deref().unwrap_or("-"),
+                human(now - j.finished.unwrap_or(now))
+            );
+        }
+    }
+    s
+}
+
+fn claims_section(s: &mut String, claims: &Claims, now: f64) {
+    if claims.claims.is_empty() && claims.plans.is_empty() {
+        s.push_str("claims: none\n");
+        return;
+    }
+    s.push_str("\nclaims:\n");
+    for c in &claims.claims {
+        let state = if c.ready { "ready" } else { "UNREADY" };
+        let _ = writeln!(s, "  {:<6} {:<48} {state}, {} ago", c.agent, c.path, human(now - c.since));
+    }
+    for (agent, p) in &claims.plans {
+        let when =
+            if p.at >= now { format!("in ~{}", human(p.at - now)) } else { format!("{} overdue", human(now - p.at)) };
+        let _ = writeln!(s, "  {agent:<6} next: {} {when}", p.what);
+    }
+    for (a, b) in claims.conflicts() {
+        let _ = writeln!(s, "  WARNING: {} claims {} and {} claims {}: they overlap", a.agent, a.path, b.agent, b.path);
+    }
+}
+
+/// Seconds until each queued job starts, lane by lane. A binary job is
+/// placed in the lane it runs in (its build, if any, is not counted apart).
+pub fn all_waits(
+    jobs: &[Job],
+    rules: &Rules,
+    timings: &[crate::store::Timing],
+    first: &BTreeSet<String>,
+    now: f64,
+) -> BTreeMap<String, f64> {
+    let lane_of = |j: &Job| -> &str { rules.kinds.get(&j.kind).map_or(rules.build_lane(), |k| k.lane()) };
+    let mut out = BTreeMap::new();
+    for (lane, l) in &rules.lanes {
+        let running: Vec<&Job> = jobs.iter().filter(|j| j.status.active() && lane_of(j) == lane).collect();
+        let queued: Vec<&Job> = plan::order(jobs, rules, first).into_iter().filter(|j| lane_of(j) == lane).collect();
+        out.extend(estimate::waits(&running, &queued, timings, rules, l.slots, now));
+    }
+    out
+}

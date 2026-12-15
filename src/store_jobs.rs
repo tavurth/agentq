@@ -1,0 +1,53 @@
+//! The jobs as last read, kept between looks: the runner's lanes look at
+//! every job twice a second, and the queue keeps a file for every job it
+//! has had (over a thousand), so reading them all each time cost a fifth of
+//! a core with nothing queued. A job file is only ever renamed into
+//! `jobs/`, which changes the folder's time: while that stands the jobs are
+//! as kept, and when it moves only the files whose time or size moved are
+//! read again.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+use crate::job::Job;
+use crate::store::read_json;
+
+#[derive(Debug, Default)]
+pub struct Kept(Mutex<State>);
+
+#[derive(Debug, Default)]
+struct State {
+    /// The folder's time when last listed.
+    folder: Option<SystemTime>,
+    /// Each file's time and size when read, and the job read (none: did not parse).
+    files: BTreeMap<PathBuf, (SystemTime, u64, Option<Job>)>,
+}
+
+impl Kept {
+    /// Every job in `dir`, read again only where it changed.
+    pub fn jobs(&self, dir: &Path) -> Vec<Job> {
+        let mut s = self.0.lock().expect("kept jobs lock");
+        // Its time before the listing: a write during it moves the time on.
+        let folder = fs::metadata(dir).and_then(|m| m.modified()).ok();
+        if folder.is_none() || folder != s.folder {
+            let mut files = BTreeMap::new();
+            let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+            for e in entries.filter(|e| e.path().extension().is_some_and(|x| x == "json")) {
+                let Ok(m) = e.metadata() else { continue };
+                let (at, len, path) = (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path());
+                let job = match s.files.remove(&path) {
+                    Some((t, l, job)) if t == at && l == len => job,
+                    _ => read_json(&path),
+                };
+                files.insert(path, (at, len, job));
+            }
+            *s = State { folder, files };
+        }
+        let mut jobs: Vec<Job> = s.files.values().filter_map(|(_, _, j)| j.clone()).collect();
+        jobs.sort_by_key(Job::number);
+        jobs
+    }
+}

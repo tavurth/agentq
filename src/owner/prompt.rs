@@ -1,0 +1,94 @@
+//! What the owner is shown. The facts (who asks, the command, its length)
+//! come from the queue itself; an agent's own words are untrusted, shown
+//! apart and marked as theirs, cut to a bound, with no control or
+//! direction-changing characters, so they cannot pass for the facts.
+
+/// A request as put to the owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    /// The command agents type (`agentq`, `myq`).
+    pub command: String,
+    /// The asking agent, checked by `agent_name`; none for the owner's own.
+    pub agent: Option<String>,
+    /// What approving does, said by the queue (`give ALI priority for 30m`).
+    pub facts: String,
+    /// The agent's reason, already through `sanitize`.
+    pub words: Option<String>,
+    /// Where the request came from, as the queue saw it.
+    pub origin: String,
+}
+
+impl Prompt {
+    /// For a terminal: several lines.
+    pub fn text(&self) -> String {
+        let mut s = format!("{}: approve: {}\n  asked by: {}", self.command, self.facts, self.who());
+        if let Some(w) = &self.words {
+            s.push_str(&format!("\n  words given with it, not checked: \"{w}\""));
+        }
+        s
+    }
+
+    /// One sentence for a system dialog that reads "APP is trying to REASON".
+    pub fn reason(&self) -> String {
+        let mut s = format!("approve for {}: {}", self.who(), self.facts);
+        if let Some(w) = &self.words {
+            s.push_str(&format!(". Words given with it, not checked: \"{w}\""));
+        }
+        s
+    }
+
+    /// One line, for a command line shown in a dialog's details.
+    pub fn line(&self) -> String {
+        format!("{}: {}", self.command, self.reason())
+    }
+
+    fn who(&self) -> String {
+        match &self.agent {
+            Some(a) => format!("agent {a} ({})", self.origin),
+            None => format!("no agent named ({})", self.origin),
+        }
+    }
+}
+
+/// Characters that reorder or hide text: direction marks, overrides and
+/// isolates, zero-width joiners, the byte-order mark.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+}
+
+/// Untrusted text made safe to show: control and invisible characters
+/// become spaces, runs of space one, double quotes single, at most `max`
+/// characters (cut with `...`).
+pub fn sanitize(text: &str, max: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| {
+            if c.is_control() || invisible(c) {
+                ' '
+            } else if c == '"' {
+                '\''
+            } else {
+                c
+            }
+        })
+        .collect();
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    let joined = words.join(" ");
+    match joined.char_indices().nth(max) {
+        Some((i, _)) => format!("{}...", &joined[..i]),
+        None => joined,
+    }
+}
+
+/// An agent's name as the owner may be shown it: letters, digits, `_`,
+/// `-` and `.`, 1 to 32 of them; anything else is refused.
+pub fn agent_name(name: &str) -> Result<String, String> {
+    let ok =
+        !name.is_empty() && name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
+    match ok {
+        true => Ok(name.to_string()),
+        false => {
+            Err(format!("agent name {:?}: an asking agent's name is 1 to 32 of A-Z a-z 0-9 _ - .", sanitize(name, 40)))
+        }
+    }
+}

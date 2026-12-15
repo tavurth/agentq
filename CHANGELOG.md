@@ -1,0 +1,23 @@
+# Changelog
+
+## 0.1.0 (2026-12-16)
+
+First release.
+
+- A job queue for many coding agents on one machine: tickets, `wait`,
+  results and whole logs, estimates from past runs, a board.
+- Lanes with slots, configured per project in `agentq.toml`; job kinds as
+  scripts (command templates), cargo requests, built binaries or custom
+  handlers from a project's own build (`Extension`).
+- File claims with `ready` / `unready`, readiness found from the files
+  (Rust parsed, brackets matched, quiet time), stale claims released.
+- Optional cargo support: requests of one shape merged into one invocation,
+  test binaries run per requester, binary fingerprints from dep-info,
+  compile errors put to the agent claiming the file.
+- The owner's controls: `hold` / `go`, time-limited `priority`, and a gate
+  on configured commands through an approver (Touch ID or password on
+  macOS, polkit, sudo, a terminal code). Agents may ask; their requests go
+  to an approver that needs the owner's presence or wait for the owner's
+  `approve` / `refuse`, rate-limited and expiring.
+- A runner that starts on the first submit, exits when idle and hands over
+  to a rebuilt binary of itself.

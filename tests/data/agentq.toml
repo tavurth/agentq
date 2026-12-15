@@ -1,0 +1,159 @@
+# The tests' config: a cargo workspace with build, gpu and light lanes.
+
+[project]
+command = "agentq"
+env_prefix = "AGENTQ_TEST"
+state_dir = "target/queue"
+
+[runner]
+idle_exit_s = 900
+poll_ms = 500
+prune_logs_after_days = 7
+board_recent = 12
+ready_wait_s = 600
+estimate_history = 5
+max_attempts = 2
+test_slots = 2
+
+[lanes.build]
+[lanes.gpu]
+[lanes.light]
+
+[hold]
+lanes = ["build", "gpu"]
+max_s = 0
+
+[priority]
+default_s = 3600
+max_s = 14400
+
+[claims]
+untouched_s = 1800
+no_plan_s = 7200
+sweep_s = 60
+
+[owner]
+approver = "tty"
+gated = ["priority"]
+prompt_timeout_s = 5
+request_ttl_s = 1800
+refusal_cooldown_s = 600
+words_max = 80
+
+[readiness]
+quiet_s = 45
+parse_rust = true
+brackets = ["js", "ts"]
+
+[cargo]
+lane = "build"
+check_before_build = true
+check_jobs = 2
+check_nice = 10
+shared_runtime = ["schemas"]
+
+[outside]
+programs = ["cargo", "shot", "render", "app"]
+ignore = ["cargo metadata"]
+owner_flags = ["--window"]
+
+[kinds.test]
+about = "cargo test -p A [-p B] [--lib|--test T] [-- FILTER]"
+mode = "cargo"
+cargo = "test"
+batchable = true
+priority = 50
+timeout_s = 3600
+jobs = 4
+estimate_s = 120
+
+[kinds.check]
+about = "cargo check -p A [-p B]"
+mode = "cargo"
+cargo = "check"
+batchable = true
+priority = 60
+timeout_s = 1800
+jobs = 4
+estimate_s = 60
+
+[kinds.build]
+about = "cargo build -p A [--bin B] [--release]"
+mode = "cargo"
+cargo = "build"
+batchable = true
+priority = 40
+timeout_s = 3600
+jobs = 4
+estimate_s = 180
+hint = "to run it, ask for the run: it builds what it needs against one tree"
+
+[kinds.lint]
+about = "scripts/lint.sh"
+mode = "script"
+command = ["scripts/lint.sh", "{args}"]
+packages = ["b"]
+lane = "build"
+priority = 55
+timeout_s = 1800
+jobs = 4
+estimate_s = 90
+
+[kinds.checks]
+about = "scripts/checks.sh [NAME|--quick]"
+mode = "script"
+command = ["scripts/checks.sh"]
+lane = "light"
+priority = 70
+timeout_s = 300
+jobs = 1
+estimate_s = 5
+
+[kinds.tool]
+about = "a tool on its built binary"
+mode = "binary"
+binary = { package = "tool", bin = "tool" }
+lane = "light"
+priority = 65
+timeout_s = 600
+jobs = 4
+estimate_s = 10
+
+[kinds.shot]
+about = "a screenshot tool (target/debug/shot SCENE [FLAGS])"
+mode = "binary"
+binary = { package = "shot", bin = "shot" }
+lane = "gpu"
+priority = 30
+timeout_s = 900
+jobs = 4
+estimate_s = 60
+artifact_dirs = ["target/shots"]
+out_flag = "--out"
+forbid_flags = ["--watch"]
+batch = { flag = "--batch", max = 6, require = ["--quick"], forbid = ["--live", "--serve"] }
+
+[kinds.render]
+about = "a release renderer (target/release/render PLACE)"
+mode = "binary"
+binary = { package = "render", bin = "render", release = true }
+lane = "gpu"
+priority = 30
+timeout_s = 900
+jobs = 4
+estimate_s = 60
+artifact_dirs = ["target/render"]
+
+[kinds.app]
+about = "an app run (target/release/app --workdir DIR ...)"
+mode = "binary"
+binary = { package = "app", bin = "app", release = true }
+lane = "gpu"
+priority = 20
+timeout_s = 1800
+jobs = 4
+estimate_s = 300
+require_flags = ["--workdir"]
+forbid_flags = ["--window"]
+untimed_args = ["--threads", "2"]
+timed_flag = "--timed"

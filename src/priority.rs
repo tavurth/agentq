@@ -1,0 +1,157 @@
+//! The owner's grant of priority: while it lasts, the agent's queued jobs
+//! start before other agents' in every lane. Running jobs are never
+//! stopped; a hold still holds them and another agent's unready files still
+//! hold their builds. Only the owner grants (the gate, `owner`); an agent
+//! may ask. Every grant ends by itself. Kept in `priority.json`, read like the hold: one small file.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::cli::take_flag;
+use crate::config::Rules;
+use crate::estimate::{human, parse_duration};
+use crate::names::cmd;
+use crate::owner::{Ask, Gate};
+use crate::store::{read_json, write_json, Store};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Grant {
+    pub agent: String,
+    pub since: f64,
+    /// Unix seconds when it ends by itself.
+    pub until: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Grants {
+    pub grants: Vec<Grant>,
+}
+
+impl Grants {
+    pub fn load(store: &Store) -> Grants {
+        read_json(&store.path("priority.json")).unwrap_or_default()
+    }
+
+    pub fn save(&self, store: &Store) {
+        write_json(&store.path("priority.json"), self).expect("priority.json writes");
+    }
+
+    /// The grants still running at `now`.
+    pub fn live(&self, now: f64) -> impl Iterator<Item = &Grant> {
+        self.grants.iter().filter(move |g| g.until > now)
+    }
+
+    /// The agents whose jobs go first at `now`.
+    pub fn first(&self, now: f64) -> BTreeSet<String> {
+        self.live(now).map(|g| g.agent.clone()).collect()
+    }
+
+    /// Grants (or renews) the agent's priority; ended grants are dropped.
+    pub fn grant(&mut self, agent: &str, now: f64, secs: f64) {
+        self.grants.retain(|g| g.until > now && g.agent != agent);
+        self.grants.push(Grant { agent: agent.into(), since: now, until: now + secs });
+    }
+
+    /// Ends the agent's grant, or every grant; how many were live.
+    pub fn revoke(&mut self, agent: Option<&str>, now: f64) -> usize {
+        let before = self.live(now).count();
+        self.grants.retain(|g| g.until > now && agent.is_some_and(|a| a != g.agent));
+        before - self.live(now).count()
+    }
+}
+
+/// The board's line, when any grant is live.
+pub fn board_line(store: &Store, now: f64) -> Option<String> {
+    let g = Grants::load(store);
+    let live: Vec<String> = g.live(now).map(|g| format!("{} (ends in {})", g.agent, human(g.until - now))).collect();
+    (!live.is_empty())
+        .then(|| format!("priority: {}: their jobs start first in every lane (the owner's grant)", live.join(", ")))
+}
+
+/// `priority [AGENT] [--for 30m] [--why W] | priority off [AGENT]`.
+/// Granting, and ending another's grant, are gated (`owner.gated` holds
+/// `priority`): the owner is asked. An agent (`--agent NAME`, or the
+/// environment, given here as `env_agent`) may ask for its own priority,
+/// which puts the request to the owner, and may give up its own at once.
+pub fn command(
+    store: &Store,
+    rules: &Rules,
+    mut args: Vec<String>,
+    gate: &Gate,
+    env_agent: Option<String>,
+    now: f64,
+) -> Result<String, String> {
+    let as_agent = take_flag(&mut args, "--agent").or(env_agent).filter(|a| !a.trim().is_empty());
+    let within = take_flag(&mut args, "--for");
+    let why = take_flag(&mut args, "--why");
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let asking = within.is_some() || why.is_some();
+    match (words.as_slice(), as_agent) {
+        ([], None) => Ok(board_line(store, now).unwrap_or_else(|| format!("priority: nobody ({} priority AGENT [--for 30m], the owner's)", cmd()))),
+        ([], Some(me)) if !asking => Ok(board_line(store, now).unwrap_or_else(|| format!("priority: nobody ({} priority --agent {me} --for 30m --why WHY asks the owner)", cmd()))),
+        (["off", rest @ ..], Some(me)) => {
+            if rest.iter().any(|a| *a != me) {
+                return Err(format!("{me} may give up only its own priority; the owner ends another's"));
+            }
+            Ok(revoke(store, Some(&me), now))
+        }
+        (["off"], None) => {
+            gate.allow(&ask(None, "end every agent's priority", None, vec!["priority".into(), "off".into()]))?;
+            Ok(revoke(store, None, now))
+        }
+        (["off", who], None) => {
+            gate.allow(&ask(None, &format!("end {who}'s priority"), None, vec!["priority".into(), "off".into(), who.to_string()]))?;
+            Ok(revoke(store, Some(who), now))
+        }
+        ([who], Some(me)) if *who != me => Err(format!("{me}: an agent asks priority only for itself ({} priority --agent {me} --for 30m --why WHY)", cmd())),
+        ([], Some(me)) => grant(store, rules, gate, &me.clone(), Some(me), within, why, now),
+        ([who], me) => grant(store, rules, gate, who, me, within, why, now),
+        _ => Err(format!("{c} priority AGENT [--for 30m] | {c} priority --agent ME --for 30m --why WHY | {c} priority off [AGENT] | {c} priority", c = cmd())),
+    }
+}
+
+fn ask(agent: Option<String>, facts: &str, words: Option<String>, replay: Vec<String>) -> Ask {
+    Ask { action: "priority".into(), agent, facts: facts.into(), words, replay }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn grant(
+    store: &Store,
+    rules: &Rules,
+    gate: &Gate,
+    who: &str,
+    me: Option<String>,
+    within: Option<String>,
+    why: Option<String>,
+    now: f64,
+) -> Result<String, String> {
+    let secs = match within.as_deref() {
+        Some(w) => parse_duration(w)?,
+        None => rules.priority.default_s as f64,
+    };
+    if secs <= 0.0 || secs > rules.priority.max_s as f64 {
+        return Err(format!("--for runs from 1s to {} (priority.max_s)", human(rules.priority.max_s as f64)));
+    }
+    let mut replay = vec!["priority".to_string(), who.to_string(), "--for".into(), format!("{}s", secs.round())];
+    replay.extend(me.iter().flat_map(|m| ["--agent".to_string(), m.clone()]));
+    replay.extend(why.iter().flat_map(|w| ["--why".to_string(), w.clone()]));
+    gate.allow(&ask(me, &format!("give {who} priority for {}", human(secs)), why, replay))?;
+    let _g = store.lock();
+    let mut g = Grants::load(store);
+    g.grant(who, now, secs);
+    g.save(store);
+    Ok(format!("{who} has priority for {}: its queued jobs start first in each lane; running jobs finish; holds and unready files still hold it", human(secs)))
+}
+
+fn revoke(store: &Store, agent: Option<&str>, now: f64) -> String {
+    let _g = store.lock();
+    let mut g = Grants::load(store);
+    let n = g.revoke(agent, now);
+    g.save(store);
+    match (agent, n) {
+        (Some(a), 0) => format!("{a} had no priority"),
+        (Some(a), _) => format!("{a}'s priority ended"),
+        (None, n) => format!("{n} grants of priority ended"),
+    }
+}
