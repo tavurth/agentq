@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Works with no `agentq.toml`: built-in defaults with one lane and a `run`
+  kind that queues any command line, rooted at the enclosing git repository.
+- A script kind whose command is only `{args}` refuses a request with none.
+
 ## 0.1.0 (2026-12-16)
 
 First release.

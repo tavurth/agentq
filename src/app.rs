@@ -18,6 +18,8 @@ use crate::{board, cli, cli_claims};
 pub struct Setup {
     /// The project's root: paths in claims and the config are from here.
     pub root: PathBuf,
+    /// The config file; empty for none found, when the built-in defaults
+    /// ([`Rules::defaults`]) are used.
     pub config: PathBuf,
     pub extensions: Vec<Box<dyn Extension>>,
 }
@@ -27,17 +29,14 @@ pub const CONFIG: &str = "agentq.toml";
 
 impl Setup {
     /// `--config PATH`, else `AGENTQ_CONFIG`, else `agentq.toml` here or in a
-    /// parent folder; the root is the config's folder.
+    /// parent folder; the root is the config's folder. With none found, the
+    /// built-in defaults, rooted at the enclosing git repository or here.
     pub fn discover(args: &mut Vec<String>) -> Result<Setup, String> {
         let given = cli::take_flag(args, "--config").or_else(|| std::env::var("AGENTQ_CONFIG").ok()).map(PathBuf::from);
-        let config = match given {
-            Some(c) => c,
-            None => {
-                let here = std::env::current_dir().map_err(|e| e.to_string())?;
-                here.ancestors().map(|d| d.join(CONFIG)).find(|p| p.is_file()).ok_or_else(|| {
-                    format!("no {CONFIG} here or in a parent folder (or give --config PATH); see the README")
-                })?
-            }
+        let here = std::env::current_dir().map_err(|e| e.to_string())?;
+        let Some(config) = given.or_else(|| here.ancestors().map(|d| d.join(CONFIG)).find(|p| p.is_file())) else {
+            let root = here.ancestors().find(|d| d.join(".git").exists()).unwrap_or(&here).to_path_buf();
+            return Ok(Setup { root, config: PathBuf::new(), extensions: Vec::new() });
         };
         let config = std::fs::canonicalize(&config).map_err(|e| format!("{}: {e}", config.display()))?;
         let root = config.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -85,9 +84,13 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
 pub fn main_with(setup: Setup) -> ! {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let _ = cli::take_flag(&mut args, "--config");
+    let defaults = setup.config.as_os_str().is_empty();
     // The runner `submit` starts reads the same config.
-    std::env::set_var("AGENTQ_CONFIG", &setup.config);
-    let rules = match Rules::load(&setup.config) {
+    if !defaults {
+        std::env::set_var("AGENTQ_CONFIG", &setup.config);
+    }
+    let loaded = if defaults { Rules::defaults() } else { Rules::load(&setup.config) };
+    let rules = match loaded {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");

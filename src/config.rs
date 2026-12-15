@@ -224,7 +224,20 @@ pub fn target_dir() -> &'static str {
     TARGET.get().map_or("target", String::as_str)
 }
 
+/// The rules with no config file: one lane, and a `run` kind that queues any
+/// command line.
+pub const DEFAULTS: &str = r#"
+[kinds.run]
+about = "any command line: run PROGRAM [ARGS]"
+mode = "script"
+command = ["{args}"]
+"#;
+
 impl Rules {
+    pub fn defaults() -> Result<Rules, String> {
+        Rules::parse(DEFAULTS, "the built-in defaults")
+    }
+
     pub fn parse(text: &str, origin: &str) -> Result<Rules, String> {
         let mut rules: Rules = toml::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
         rules.fill();

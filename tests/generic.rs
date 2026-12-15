@@ -175,3 +175,22 @@ fn a_lane_of_two_slots_estimates_two_at_a_time() {
     let w = agentq::estimate::waits(&[], &refs, &[], &r, 1, 0.0);
     assert_eq!(w["t4"], 30.0);
 }
+
+#[test]
+fn the_built_in_defaults_queue_any_command_line_and_refuse_an_empty_one() {
+    let r = Rules::defaults().unwrap();
+    assert_eq!(r.lane_names(), ["main"]);
+    assert_eq!(r.owner.gated, ["priority"]);
+    let run = agentq::cli::request(&r, "ada", "run", vec!["make".into(), "test".into()], None, "t1", 0.0).unwrap();
+    assert_eq!(run.args, ["make", "test"]);
+    let (program, args) = agentq::run_job::script_line(
+        &r.kinds["run"],
+        &run.args,
+        std::path::Path::new("/r"),
+        "t1",
+        std::path::Path::new("/x"),
+    );
+    assert_eq!((program.as_str(), args), ("make", vec!["test".to_string()]));
+    let empty = agentq::cli::request(&r, "ada", "run", vec![], None, "t2", 0.0).unwrap_err();
+    assert!(empty.contains("give a command line"), "{empty}");
+}

@@ -50,7 +50,15 @@ Needs Rust 1.97 or later, on macOS or Linux.
 
 ## Quick start
 
-In your project, write an `agentq.toml`:
+With no config at all, agentq runs on built-in defaults: one lane, a `run`
+kind that queues any command line, and its state in `.agentq/` at the root of
+the enclosing git repository (or the current folder):
+
+```sh
+agentq submit --agent ada run cargo test
+```
+
+For kinds of your own, write an `agentq.toml` in your project:
 
 ```toml
 [project]
@@ -135,7 +143,9 @@ run / prune                   the runner (submit starts it) / old logs dropped
 
 `agentq.toml` is found in the current folder or a parent (or `--config PATH`,
 `AGENTQ_CONFIG`); paths in it are from its folder, the project root. Every
-section but `kinds` is optional. Unknown keys are errors.
+section but `kinds` is optional. Unknown keys are errors. With no file found,
+the built-in defaults hold: the sections below at their defaults and one kind,
+`[kinds.run]`, `mode = "script"`, `command = ["{args}"]`.
 
 ```toml
 [project]

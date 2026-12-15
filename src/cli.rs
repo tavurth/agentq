@@ -5,7 +5,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::config::Rules;
+use crate::config::{Mode, Rules};
 use crate::estimate::{self, human};
 use crate::extension::Extension;
 use crate::job::{Job, Status};
@@ -59,6 +59,9 @@ pub fn request(
         if args.contains(f) {
             return Err(format!("{kind_name} may not take {f} (the config's kinds.{kind_name}.forbid_flags)"));
         }
+    }
+    if kind.mode == Mode::Script && args.is_empty() && kind.command.iter().all(|w| w == "{args}") {
+        return Err(format!("{kind_name} runs its arguments: give a command line"));
     }
     let needs = match (kind.on_binary(), needs) {
         (true, Some(n)) => Some(Needs::parse(&n)?.to_string()),
