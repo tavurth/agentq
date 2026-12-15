@@ -79,6 +79,16 @@ impl Requests {
         id
     }
 
+    /// Changes one request under the state lock and saves them all.
+    pub fn update(store: &Store, id: &str, f: impl FnOnce(&mut Request)) {
+        let _g = store.lock();
+        let mut all = Requests::load(store);
+        if let Some(r) = all.get_mut(id) {
+            f(r);
+        }
+        all.save(store);
+    }
+
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Request> {
         self.requests.iter_mut().find(|r| r.id == id)
     }
