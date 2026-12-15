@@ -12,6 +12,14 @@
   agent's words stay on the board and in `requests`.
 - Touch ID's "not interactive" error leaves the request waiting instead of
   counting as a refusal.
+- Fixed: a path beside the root whose name starts with the root's
+  (`/repo-utils` beside `/repo`) lost its first characters in claims, crate
+  folders and compile errors.
+- The library's modules are grouped into folders: `runner::{job, build,
+  batch, cargo, serve, slots}`, `claims::stale`, `readiness::check`,
+  `cargo::{args, json, attribute}`, `cli::claims`, `config::kind`; the old
+  flat paths (`run_job`, `stale`, `cargo_args`, ...) are gone. `append` is
+  `store::append` (`run_cargo::append` still resolves).
 
 ## 0.1.0 (2026-12-16)
 

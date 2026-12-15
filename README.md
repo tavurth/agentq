@@ -12,6 +12,10 @@ agents may not do alone with a finger on Touch ID.
 
 ![agentq board: three agents' claims (one unready), a running build, two tests waiting on the unready files, one agent with the owner's priority and another's priority request waiting for the owner](docs/board.png)
 
+[Why](#why) · [Install](#install) · [Quick start](#quick-start) · [Commands](#commands) ·
+[Config reference](#config-reference) · [Extensions](#extensions) · [Platform status](#platform-status) ·
+[The owner's gate](#the-owners-gate-and-its-threat-model) · [State](#state) · [Building](#building)
+
 ## Why
 
 Run five coding agents in one working tree and they all build at once: they
@@ -63,9 +67,6 @@ agentq submit --agent ada run cargo test
 For kinds of your own, write an `agentq.toml` in your project:
 
 ```toml
-[project]
-state_dir = ".agentq"
-
 [kinds.test]
 mode = "script"
 command = ["npm", "test", "--", "{args}"]
@@ -164,7 +165,8 @@ board                         hold, runner, claims, requests, running, queued wi
 kinds                         the kinds and their lanes
 claim --agent NAME PATHS... [--next WHAT --in 15m]
 unready / ready --agent NAME [PATHS]
-release --agent NAME [PATHS]  claims [--stale]
+release --agent NAME [PATHS]  drop claims (all, and the plan, with no paths)
+claims [--stale]              who claims what; --stale: when each would be released
 notices --agent NAME          files found not ready, claims released, requests decided
 hold [--reason WHY] / go      pause new work in the held lanes / lift it
 priority AGENT [--for 30m]    the owner: AGENT's jobs start first (ends by itself)
@@ -299,7 +301,9 @@ service, say) builds its own small binary around the library:
 
 ```rust
 fn main() {
-    let setup = agentq::app::Setup { root, config, extensions: vec![Box::new(MyHandler)] };
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut setup = agentq::app::Setup::discover(&mut args).expect("agentq.toml");
+    setup.extensions.push(Box::new(MyHandler));
     agentq::app::main_with(setup)
 }
 ```
@@ -311,8 +315,8 @@ name, may hold them under a hold whatever their lane, and may add commands
 
 ## Platform status
 
-- macOS and Linux are the supported platforms; the queue itself is plain
-  Rust over files and processes, and CI runs the tests on both.
+- macOS and Linux: the queue is plain Rust over files and processes; CI
+  runs the tests on both.
 - **Touch ID** (macOS) has approved real requests by hand; its availability
   check runs in the tests. If it misbehaves, set `owner.approver = "tty"`.
 - **polkit** and **sudo** approvers are compiled only; neither has been run
@@ -351,17 +355,19 @@ can give.
   the agent's process cannot show the dialog, the request waits and a runner
   in the owner's session puts it to the dialog, one at a time; approved, it
   runs as asked; refused or unanswered, it ends. Where no such approver can
-  ask (no session, over SSH, `approver = "tty"`), the request waits on the board and in `requests` until the owner says `approve
-  ID` or `refuse ID` at their terminal (confirmed by their own approver, the
-  terminal code included, since that is the owner at their terminal), or it
-  expires after `request_ttl_s`. The agent hears the outcome in `notices`.
+  ask (no session, over SSH, `approver = "tty"`), the request waits on the
+  board and in `requests` until the owner says `approve ID` or `refuse ID`
+  at their terminal (confirmed by their own approver, the terminal code
+  included, since that is the owner at their terminal), or it expires after
+  `request_ttl_s`. The agent hears the outcome in `notices`.
 - **Spam.** One open request an agent; after a refusal it may not ask again
   for `refusal_cooldown_s`.
 - **What the owner is shown.** The facts (the asking agent, the command, how
   long) come from agentq, not from the agent: the dialog is that one short
   line. The agent's reason is shown only on the board, in `requests` and at
-  the terminal, apart and marked as unchecked, cut to `words_max`, with control and
-  direction-changing characters removed, so it cannot pass for the facts.
+  the terminal, apart and marked as unchecked, cut to `words_max`, with
+  control and direction-changing characters removed, so it cannot pass for
+  the facts.
   Agent names that ask must be 1 to 32 of `A-Z a-z 0-9 _ - .`.
 - **What this does not stop.** An agent can still edit the state files
   directly, kill the runner, or run builds outside the queue; the gate guards
@@ -389,7 +395,4 @@ cargo build --no-default-features  # no syn: Rust files are not parsed for readi
 ```
 
 On macOS the gate links LocalAuthentication through `objc2` and `block2`.
-
-## Licence
-
-MIT; see `LICENSE`.
+Licence: MIT; see `LICENSE`.
