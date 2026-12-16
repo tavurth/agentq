@@ -218,7 +218,7 @@ name, may hold them under a hold whatever their lane, and may add commands
 
 ## The owner's gate and its threat model
 
-Agents run as the owner's own user. Nothing a process of that user can read
+By default, agents run as the owner's own user. Nothing a process of that user can read
 or write tells an agent from the owner: a file, a flag, an environment
 variable or a socket can all be made by the agent. So agentq does not try to
 tell them apart by what they say. It asks for something only the owner's body
@@ -269,6 +269,45 @@ can give.
   terminal code and `sudo` are conveniences for the owner, not a boundary.
 - **Ungated by default.** `hold` and `go` are not gated (an agent may pause
   the queue for a measurement); add them to `owner.gated` to gate them.
+
+### Separate desktop and worker accounts
+
+Leave the queue, runner, builds and project files with the worker account.
+Run only the approval service from a trusted copy of agentq in the owner's
+desktop login, with a trusted working directory and PATH. It starts before
+project discovery and needs no access to the project. Use `id -u` in each
+account to find its numeric UID.
+
+For example, suppose the owner is UID 501 and workers are 502 and 503.
+Use a dedicated directory owned by 501 with a shared group, mode 2750,
+and trusted parent directories. The workers need traversal permission and
+the socket must inherit the shared group. The service sets socket mode 0660.
+In the owner's desktop terminal run
+
+```sh
+agentq owner-session --socket /shared/approvals/queue.sock --allow-uid 502 --allow-uid 503
+```
+
+Add this line inside the worker project's existing `[owner]` table, leaving
+`approver` at `"auto"`.
+
+```toml
+session = { uid = 501, socket = "/shared/approvals/queue.sock" }
+```
+
+Both sides check peer UIDs on the local Unix socket. The desktop shows
+the worker UID and a short description using macOS LocalAuthentication
+or Linux polkit. The worker receives only the decision and executes the
+approved command locally. Each queue may use its own socket. If the service
+is offline, agent requests can wait and direct commands fail without a
+worker terminal fallback. Stop the foreground service with Ctrl-C. Remove
+its stale socket from the owner account after confirming it has stopped
+before restarting. The service refuses to overwrite an existing path.
+
+Allow only trusted workers. They supply the description and can trigger
+dialogs. A worker able to edit its queue, configuration or binary can
+bypass its own gate. This feature delegates prompts and grants no access
+to files or other services across accounts.
 
 ## State
 

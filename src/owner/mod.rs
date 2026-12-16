@@ -14,6 +14,7 @@ mod board;
 mod decide;
 pub mod prompt;
 pub mod requests;
+pub mod session;
 #[cfg(target_os = "macos")]
 pub mod touch_id;
 
@@ -36,6 +37,7 @@ pub use decide::{decide, notices_for};
 pub struct OwnerRules {
     /// `auto`, `touch-id`, `polkit`, `sudo`, `tty` or `none`.
     pub approver: String,
+    pub session: Option<session::Session>,
     /// Actions that need the owner: `priority`, `hold`, `go`,
     /// and any a project's extension names.
     pub gated: Vec<String>,
@@ -53,6 +55,7 @@ impl Default for OwnerRules {
     fn default() -> Self {
         OwnerRules {
             approver: "auto".into(),
+            session: None,
             gated: vec!["priority".into()],
             prompt_timeout_s: 60,
             request_ttl_s: 1800,
@@ -64,7 +67,17 @@ impl Default for OwnerRules {
 
 impl OwnerRules {
     pub fn validate(&self) -> Result<(), String> {
-        approver::named(&self.approver).map(|_| ())
+        self.backend().map(|_| ())
+    }
+
+    fn backend(&self) -> Result<Box<dyn Approver>, String> {
+        if let Some(session) = &self.session {
+            if self.approver != "auto" || !session.socket.is_absolute() {
+                return Err("owner.session requires an absolute socket and owner.approver = auto".into());
+            }
+            return Ok(Box::new(session.clone()));
+        }
+        approver::named(&self.approver)
     }
 }
 
@@ -107,7 +120,7 @@ fn origin() -> String {
 
 impl<'a> Gate<'a> {
     pub fn new(rules: &'a OwnerRules, store: &'a Store) -> Result<Gate<'a>, String> {
-        Ok(Gate { rules, store, approver: approver::named(&rules.approver)?, replaying: None })
+        Ok(Gate { rules, store, approver: rules.backend()?, replaying: None })
     }
 
     pub fn gated(&self, action: &str) -> bool {
@@ -143,7 +156,7 @@ impl<'a> Gate<'a> {
     /// where that cannot ask.
     fn owner(&self, prompt: &Prompt) -> Result<(), String> {
         let mut v = self.approver.approve(prompt, self.timeout());
-        if matches!(v, Verdict::Unavailable(_)) && self.approver.name() != Tty.name() {
+        if self.rules.session.is_none() && matches!(v, Verdict::Unavailable(_)) && self.approver.name() != Tty.name() {
             v = Tty.approve(prompt, self.timeout());
         }
         match v {
