@@ -94,6 +94,13 @@ enum Gate {
     Wait(String),
 }
 
+/// What a job's next step reads: compile inputs, run-time files, or both.
+#[derive(Clone, Copy)]
+struct Reads {
+    compiles: bool,
+    runs: bool,
+}
+
 impl Ctx<'_> {
     /// What a job compiles (or, for a run, reads beside its binary): its
     /// crates, and the paths its kind says it reads. A script in a project
@@ -147,17 +154,23 @@ impl Ctx<'_> {
             || (runtime && cargo.shared_runtime.iter().any(|d| dir_hit(d)))
     }
 
-    fn gate(&self, scope: &Scope, members: &BTreeSet<&str>, oldest: f64, runtime: bool) -> Gate {
+    /// Whether a path is read by a job that builds (`compiles`), runs
+    /// (`runs`), or both (a script that compiles what it runs).
+    fn reads(&self, path: &str, scope: &Scope, r: Reads) -> bool {
+        (r.compiles && self.touches(path, scope, false)) || (r.runs && self.touches(path, scope, true))
+    }
+
+    fn gate(&self, scope: &Scope, members: &BTreeSet<&str>, oldest: f64, r: Reads) -> Gate {
         let blocking: Vec<String> = self
             .claims
             .unready()
-            .filter(|c| !members.contains(c.agent.as_str()) && self.touches(&c.path, scope, runtime))
+            .filter(|c| !members.contains(c.agent.as_str()) && self.reads(&c.path, scope, r))
             .map(|c| format!("{} ({} unready)", c.agent, c.path))
             .chain(
                 self.auto
                     .iter()
                     .filter(|b| {
-                        b.owner.as_deref().is_none_or(|o| !members.contains(o)) && self.touches(&b.path, scope, runtime)
+                        b.owner.as_deref().is_none_or(|o| !members.contains(o)) && self.reads(&b.path, scope, r)
                     })
                     .map(|b| format!("{} ({}: {})", b.owner.as_deref().unwrap_or("unclaimed"), b.path, b.why)),
             )
@@ -214,9 +227,14 @@ pub fn plan(lane: &str, ctx: &Ctx) -> Plan {
             out.waiting.push((j.ticket.clone(), format!("held: {reason} ({why})")));
             continue;
         }
+        if let Some(b) = &j.blocked {
+            out.waiting.push((j.ticket.clone(), b.waiting_line(ctx.now)));
+            continue;
+        }
         let builds = step(j, ctx.rules, ctx.decisions).is_some_and(|(_, b)| b);
         let members = BTreeSet::from([j.agent.as_str()]);
-        match ctx.gate(&ctx.scope(j), &members, j.submitted, !builds) {
+        let compiles = builds || ctx.rules.kinds.get(&j.kind).is_some_and(|k| k.compiles());
+        match ctx.gate(&ctx.scope(j), &members, j.submitted, Reads { compiles, runs: !builds }) {
             Gate::Go(note) => ready.push((j, note)),
             Gate::Wait(why) => out.waiting.push((j.ticket.clone(), why)),
         }

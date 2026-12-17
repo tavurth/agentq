@@ -84,6 +84,7 @@ pub fn submit(
 ) -> Result<String, String> {
     let agent = agent(&mut args)?;
     let needs = take_flag(&mut args, "--needs");
+    let expect = take_flag(&mut args, "--expect").map(|e| estimate::parse_duration(&e)).transpose()?;
     if args.is_empty() {
         return Err(format!(
             "{} submit --agent NAME KIND [ARGS]; kinds: {}",
@@ -99,7 +100,8 @@ pub fn submit(
     let job = {
         let g = store.lock();
         let ticket = store.next_ticket(&g);
-        let job = request(rules, &agent, &kind, args, needs, &ticket, now())?;
+        let mut job = request(rules, &agent, &kind, args, needs, &ticket, now())?;
+        job.expect_s = expect;
         store.write_job(&job);
         job
     };
@@ -113,6 +115,11 @@ pub fn submit(
         out.push_str(&format!(", needs {n}"));
     }
     out.push_str(&format!("\neta: starts in ~{}, takes ~{} ({})", human(wait), human(est.secs), est.from));
+    if let Some(e) = job.expect_s {
+        let ceiling = k.timeout_s();
+        let cap = if ceiling > 0 { format!("; the kind's limit of {ceiling} s still holds") } else { String::new() };
+        out.push_str(&format!("\nexpect: {} as you said: its limits follow it{cap}", human(e)));
+    }
     if let Some(h) = store.hold(rules.hold.max_s, now()) {
         out.push_str(&format!("\nHOLD on ({}: {}): it waits until `{} go`", h.by, h.reason, cmd()));
     }
@@ -121,6 +128,7 @@ pub fn submit(
     }
     out.push_str(&crate::claims::stale::notices_for(store, &job.agent));
     out.push_str(&crate::owner::notices_for(store, &job.agent));
+    out.push_str(&crate::limits::notices_for(store, &job.agent));
     if let Some(h) = &k.hint {
         out.push_str(&format!("\nhint: {h}"));
     }
@@ -138,6 +146,13 @@ pub fn result_text(job: &Job, now: f64) -> String {
     }
     if let Some(n) = &job.needs {
         s.push_str(&format!("\nneeds: {n}"));
+    }
+    if let Some(e) = job.expect_s {
+        s.push_str(&format!("\nexpect: {} (declared)", human(e)));
+    }
+    if let Some(o) = &job.overdue {
+        let at = human(o.since - job.started.unwrap_or(o.since));
+        s.push_str(&format!("\noverdue: past its limit's warning at {at} of ~{} ({})", human(o.estimate_s), o.from));
     }
     if let Some(f) = &job.fingerprint {
         s.push_str(&format!(
@@ -180,7 +195,10 @@ pub fn wait(store: &Store, ticket: &str, timeout: Option<f64>) -> Result<(String
     loop {
         let job = store.job(ticket).ok_or_else(|| format!("no ticket {ticket}"))?;
         if job.status.done() {
-            return Ok((result_text(&job, now()), exit_of(&job)));
+            let mut text = result_text(&job, now());
+            // The waiter's own news: its files breaking others' jobs, its overdue jobs.
+            text.push_str(&crate::limits::notices_for(store, &job.agent));
+            return Ok((text, exit_of(&job)));
         }
         if timeout.is_some_and(|t| now() - start > t) {
             return Ok((

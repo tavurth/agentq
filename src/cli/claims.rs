@@ -60,6 +60,9 @@ pub fn ready(store: &Store, root: &Path, mut args: Vec<String>, ready: bool) -> 
     let _g = store.lock();
     let mut c = Claims::load(store);
     let n = c.set_ready(&who, &ps, ready);
+    if ready {
+        c.said_ready.insert(who.clone(), now());
+    }
     c.save(store);
     if n == 0 {
         return Err(format!("{who} has no claims there: `{} claim --agent {who} PATHS` first", cmd()));

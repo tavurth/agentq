@@ -7,8 +7,10 @@ pub mod build;
 pub mod cargo;
 pub mod env;
 pub mod job;
+pub mod prebuild;
 pub mod serve;
 pub mod slots;
+pub mod watch;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -166,8 +168,15 @@ impl Runner {
     /// Tier 4 before a build: back to the queue when the check finds
     /// errors in others' changed files (never once a job waited its limit).
     fn held_by_check(&self, action: &Action, batch: &str) -> bool {
+        let one;
         let tickets = match action {
             Action::Cargo { tickets, .. } | Action::Build { tickets, .. } => tickets,
+            // A script that compiles and is not built by the queue first
+            // (`prebuild` is the real build, and puts its errors itself).
+            Action::Run { ticket, .. } if self.check_before_script(ticket) => {
+                one = vec![ticket.clone()];
+                &one
+            }
             Action::Run { .. } | Action::RunBatch { .. } => return false,
         };
         let jobs: Vec<Job> = tickets.iter().filter_map(|t| self.store.job(t)).collect();
@@ -212,6 +221,12 @@ impl Runner {
         true
     }
 
+    /// A script job whose kind names the crates it compiles but has no `prebuild`.
+    fn check_before_script(&self, ticket: &str) -> bool {
+        let kind = self.store.job(ticket).and_then(|j| self.rules.kinds.get(&j.kind).cloned());
+        kind.is_some_and(|k| k.compiles() && !k.prebuilds())
+    }
+
     /// Under the lock: the plan's next action for the lane, its jobs marked started.
     fn take(&self, lane: &str) -> Option<(Action, String)> {
         let graph = self.graph();
@@ -228,6 +243,13 @@ impl Runner {
             }
         }
         let claims = Claims::load(&self.store);
+        for j in jobs.iter_mut().filter(|j| j.status == Status::Queued) {
+            let Some(why) = j.blocked.as_ref().and_then(|b| prebuild::freed(self, b, &claims)) else { continue };
+            j.blocked = None;
+            j.waiting = None;
+            j.notes.push(why);
+            self.store.write_job(j);
+        }
         let hold = self.store.hold(self.rules.hold.max_s, t).map(|h| h.reason);
         let first = crate::priority::Grants::load(&self.store).first(t);
         let ctx = Ctx {
@@ -263,7 +285,11 @@ impl Runner {
             Action::RunBatch { tickets, .. } => (tickets.clone(), Status::Running),
         };
         for tk in &tickets {
+            let _ = std::fs::remove_file(self.stop_file(tk));
             if let Some(mut j) = self.store.job(tk) {
+                if status == Status::Running {
+                    j.running_since = Some(t);
+                }
                 j.status = status;
                 j.started.get_or_insert(t);
                 j.batch = Some(batch.clone());
@@ -282,7 +308,8 @@ impl Runner {
             j.finish(exit, t);
             j.log = Some(self.store.results(ticket).join("log").to_string_lossy().into());
         })?;
-        if matches!(job.status, Status::Passed | Status::Failed) {
+        // A stopped run's time is not how long the request takes.
+        if matches!(job.status, Status::Passed | Status::Failed) && !matches!(exit, Exit::Stopped(_)) {
             let secs = t - job.started.unwrap_or(t);
             let key = crate::estimate::key(&job, &self.rules);
             self.store.add_timing(&Timing { kind: job.kind.clone(), key, secs, passed: exit.passed(), at: t });
@@ -292,6 +319,11 @@ impl Runner {
 
     pub fn cancel_file(&self, ticket: &str) -> PathBuf {
         self.store.results(ticket).join("cancel")
+    }
+
+    /// Written by the limits' watch to stop the job; its line is the exit.
+    pub fn stop_file(&self, ticket: &str) -> PathBuf {
+        self.store.results(ticket).join("stop")
     }
 }
 

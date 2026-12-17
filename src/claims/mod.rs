@@ -31,6 +31,9 @@ pub struct Plan {
 pub struct Claims {
     pub claims: Vec<Claim>,
     pub plans: BTreeMap<String, Plan>,
+    /// When each agent last said `ready`: a job waiting on its files tries again.
+    #[serde(default)]
+    pub said_ready: BTreeMap<String, f64>,
 }
 
 /// A path as the claims keep it.

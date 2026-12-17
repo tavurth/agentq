@@ -123,6 +123,7 @@ pub fn run(r: &Runner, batch: &str, tickets: &[String], notes: &[String]) {
         log: log.clone(),
         stdout: None,
         cancel_when: members.iter().map(|j| r.cancel_file(&j.ticket)).collect(),
+        stop_when: members.iter().map(|j| r.stop_file(&j.ticket)).collect(),
     };
     let who: Vec<String> = members.iter().map(|j| format!("{} {}", j.ticket, j.agent)).collect();
     let _ = fs::write(&log, format!("== batch {batch}: {} (asks for {})\n", spec.line(), who.join(", ")));
@@ -141,7 +142,8 @@ pub fn run(r: &Runner, batch: &str, tickets: &[String], notes: &[String]) {
         ));
         own.push(ran_on(&path, &fp, job.rebuilt));
         let cancelled = r.store.job(&job.ticket).is_some_and(|j| j.cancel) || exit == Exit::Cancelled;
-        if !section.started && !cancelled {
+        let stopped = matches!(exit, Exit::Stopped(_));
+        if !section.started && !cancelled && !stopped {
             r.store.update(&job.ticket, |j| {
                 j.requeue();
                 j.solo = true;

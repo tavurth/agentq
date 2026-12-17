@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- A script kind's own build (`prebuild`, for each of its `packages`) is run
+  by the queue first with cargo's JSON messages: its errors are put to their
+  files' claimers. When every error is in files other agents claim, the job
+  waits (`Job::blocked`) instead of failing, is tried again when a file or
+  its claim changes or its claimer says `ready`, is listed on the board under
+  `breaking others' jobs`, and its claimers are told in their notices (now
+  also shown by `wait`). `limits.blocked_tell_s` and `blocked_max_s` bound
+  the wait. A script naming `packages` is now held by other agents' unready
+  sources in them (it was held only by run-time files), and one with no
+  `prebuild` gets tier 4's `cargo check` like a build.
+
+- Limits that follow each job's estimate (`[limits]`, a kind's `limits`): a
+  job past `warn_after` times its estimate is marked overdue on the board, in
+  its result and in notices to its requester and the owner; past `stop_after`
+  times a strong estimate (`--expect`, or `strong_runs` passed runs of the
+  same request) and `stop_floor_s` it is stopped and recorded as `stopped: N
+  times its estimate of S s (the kind's limit is T s)`. `submit --expect`.
+  `RunSpec` has `stop_when` and `Exit` has `Stopped`: a handler building its
+  own `RunSpec` adds `stop_when: vec![]` (or its ticket's `Runner::stop_file`).
+
 - Works with no `agentq.toml`: built-in defaults with one lane and a `run`
   kind that queues any command line, rooted at the enclosing git repository.
 - A script kind whose command is only `{args}` refuses a request with none.

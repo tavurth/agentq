@@ -42,6 +42,9 @@ pub struct Rules {
     pub outside: OutsideRules,
     #[serde(default)]
     pub defaults: Defaults,
+    /// Limits that follow each job's estimate; a kind's `limits` over them.
+    #[serde(default)]
+    pub limits: crate::limits::LimitRules,
     pub kinds: BTreeMap<String, Kind>,
     /// The owner's switches (`switch NAME on|off`), told to every job.
     #[serde(default)]
@@ -278,6 +281,11 @@ impl Rules {
         })
     }
 
+    /// The limits a kind's jobs follow: `[limits]` with its own over them.
+    pub fn limits_for(&self, kind: &str) -> crate::limits::LimitRules {
+        self.limits.with(self.kinds.get(kind).and_then(|k| k.limits.as_ref()))
+    }
+
     /// Every binary the kinds name, their own and those handlers read.
     pub fn binaries(&self) -> impl Iterator<Item = &Binary> {
         self.kinds.values().flat_map(|k| k.binary.iter().chain(&k.also_binaries))
@@ -345,6 +353,17 @@ impl Rules {
                 Mode::Custom if k.handler.is_none() => Some("mode custom wants a handler"),
                 Mode::Custom | Mode::Script if k.binary.is_some() && !cargo => Some("a binary wants a [cargo] section"),
                 Mode::Script if k.command.is_empty() => Some("mode script wants a command"),
+                _ if !k.prebuild.is_empty() && (k.mode != Mode::Script || !cargo) => {
+                    Some("prebuild is for mode script, with a [cargo] section")
+                }
+                _ if !k.prebuild.is_empty() && k.packages.is_empty() => Some("prebuild builds `packages`: name them"),
+                _ if k
+                    .prebuild
+                    .iter()
+                    .any(|a| a == "-p" || a.starts_with("--package") || a.starts_with("--message-format")) =>
+                {
+                    Some("prebuild takes no -p or --message-format: the queue adds them")
+                }
                 _ if k.batchable && k.mode != Mode::Cargo => Some("only mode cargo merges (batchable)"),
                 _ if k.batch.is_some() && k.mode != Mode::Binary => Some("only mode binary runs asks together (batch)"),
                 _ if k.batch.as_ref().is_some_and(|b| b.max < 2) => Some("batch.max below 2 runs nothing together"),
@@ -356,6 +375,7 @@ impl Rules {
             if !self.lanes.contains_key(k.lane()) {
                 return Err(format!("kinds.{name}: no lane {:?} (lanes: {lanes})", k.lane()));
             }
+            self.limits_for(name).validate(&format!("kinds.{name}.limits"))?;
             crate::needs::Needs::parse(&k.default_needs).map_err(|e| format!("kinds.{name}.default_needs: {e}"))?;
             if let Some(n) = &k.binary_needs {
                 crate::needs::Needs::parse(n).map_err(|e| format!("kinds.{name}.binary_needs: {e}"))?;
@@ -364,6 +384,7 @@ impl Rules {
         if let Some(bad) = self.switches.keys().find(|n| !crate::switch::valid_name(n)) {
             return Err(format!("switches.{bad}: a switch's name is lowercase letters, digits and _"));
         }
+        self.limits.validate("limits")?;
         for (name, l) in &self.lanes {
             if l.slots == 0 {
                 return Err(format!("lanes.{name}: slots 0 runs nothing"));

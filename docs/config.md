@@ -71,12 +71,23 @@ priority = 0
 timeout_s = 3600
 estimate_s = 60
 
+[limits]                  # limits that follow each job's estimate (README, "Limits")
+warn_after = 3.0          # overdue past this many times its estimate; 0: never
+warn_floor_s = 120        # never overdue before this
+stop_after = 0.0          # stopped past this many times a strong estimate; 0: never
+stop_floor_s = 300        # never stopped on the multiple before this
+strong_runs = 2           # passed runs of the same request that make an estimate strong
+tell = "owner"            # told besides the requester (`notices --agent owner`); "": no one
+blocked_tell_s = 900      # a job held by another agent's broken file: tell and its claimer told again
+blocked_max_s = 3600      # ... and failed, its errors put to their files; 0: never
+
 [kinds.NAME]
 mode = "script"           # script | cargo | binary | custom
 about = "one line for the kinds list"
 lane = "light"
 priority = 50             # higher starts first; ties by ticket
-timeout_s = 600           # killed past it; 0: never
+timeout_s = 600           # killed past it whatever the estimate; 0: never
+limits = { stop_after = 0.0 }   # its own [limits] values, any of the first five
 estimate_s = 30           # the guess before it is timed
 jobs = 4                  # CARGO_BUILD_JOBS for every process
 env = { RUST_LOG = "warn" }
@@ -85,7 +96,8 @@ cargo = "test"            # cargo: test | check | build
 batchable = true          # cargo: merge requests of one shape
 binary = { package = "app", bin = "app", release = true }   # binary; a script's or handler's, built first
 default_needs = "built"   # binary: built | any | crates=A,B | fingerprint=HASH
-packages = ["app"]        # crates a script compiles, for readiness
+packages = ["app"]        # crates a script compiles: others' unready sources there hold it
+prebuild = ["test", "--no-run", "--lib"]   # script: its own cargo build, run by the queue first (README)
 reads = ["web", "docs"]   # paths a job reads: others' unready claims there hold it
 artifact_dirs = ["target/shots"]   # new files there are linked into the result
 artifact_ext = ["png"]

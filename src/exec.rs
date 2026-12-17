@@ -14,6 +14,8 @@ pub enum Exit {
     Signal(i32),
     Timeout(u64),
     Cancelled,
+    /// Stopped by the runner past its limits: the line it says.
+    Stopped(String),
     /// It never started: why.
     NotRun(String),
 }
@@ -38,6 +40,7 @@ impl fmt::Display for Exit {
             Exit::Signal(s) => write!(f, "signal {s}"),
             Exit::Timeout(s) => write!(f, "timeout after {s} s (killed)"),
             Exit::Cancelled => write!(f, "cancelled"),
+            Exit::Stopped(why) => write!(f, "{why}"),
             Exit::NotRun(why) => write!(f, "not run: {why}"),
         }
     }
@@ -57,6 +60,9 @@ pub struct RunSpec {
     pub stdout: Option<PathBuf>,
     /// Killed once every one of these files exists (each requester's cancel).
     pub cancel_when: Vec<PathBuf>,
+    /// Stopped once any of these exists (the runner's stop past a job's
+    /// limits); the file's line is the exit.
+    pub stop_when: Vec<PathBuf>,
 }
 
 impl RunSpec {
@@ -114,6 +120,10 @@ impl Exec for RealExec {
                 Err(e) => return Exit::NotRun(format!("lost the child: {e}")),
             }
             let cancelled = !spec.cancel_when.is_empty() && spec.cancel_when.iter().all(|p| p.exists());
+            if let Some(why) = spec.stop_when.iter().find_map(|p| crate::limits::stop_asked(p)) {
+                end_group(pid, &mut child);
+                return Exit::Stopped(why);
+            }
             let timed_out = spec.timeout_s > 0 && start.elapsed() > Duration::from_secs(spec.timeout_s);
             if cancelled || timed_out {
                 end_group(pid, &mut child);

@@ -131,6 +131,8 @@ impl Runner {
                 if !self.idle() {
                     idle_since = now();
                 }
+                self.watch_limits(now());
+                self.watch_blocked(now());
                 if now() - pruned > 3600.0 {
                     self.prune();
                     pruned = now();

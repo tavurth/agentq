@@ -41,6 +41,7 @@ pub fn run(r: &Runner, batch: &str, binaries: &[Binary], release: bool, tickets:
         log: build_log.clone(),
         stdout: Some(json.clone()),
         cancel_when: tickets.iter().map(|t| r.cancel_file(t)).collect(),
+        stop_when: Vec::new(),
     };
     let who: Vec<String> = jobs.iter().map(|j| format!("{} {}", j.ticket, j.agent)).collect();
     let _ = fs::write(&build_log, format!("== batch {batch}: {} (for {})\n", spec.line(), who.join(", ")));

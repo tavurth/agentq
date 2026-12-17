@@ -3,8 +3,10 @@
 //! feature), the brackets of each changed file of the configured
 //! extensions matched. Tier 2: a file that parses must also have been quiet
 //! for a while. Tier 3 is the claimer's own `unready` (in `claims`), tier 4
-//! a real `cargo check` before a build (`check_gate`). A changed file is
-//! one git reports changed or new.
+//! a real `cargo check` before a build (`check::check`, run by
+//! `Runner::held_by_check`). A changed file is one git reports changed or
+//! new. Past all four, a script kind's `prebuild` (`runner::prebuild`) is the
+//! build itself: an error only in others' files holds the job until they change.
 
 pub mod check;
 

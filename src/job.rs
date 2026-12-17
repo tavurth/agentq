@@ -91,6 +91,61 @@ pub struct Job {
     /// Sent back once already because its binary changed before it ran.
     #[serde(default)]
     pub rechecked: bool,
+    /// Seconds the requester said it takes (`--expect`): its limits follow it.
+    #[serde(default)]
+    pub expect_s: Option<f64>,
+    /// When its own run began, after any build of its binary.
+    #[serde(default)]
+    pub running_since: Option<f64>,
+    /// Found running past its limits' warning, and against what.
+    #[serde(default)]
+    pub overdue: Option<crate::limits::Overdue>,
+    /// Queued again because its build failed only in files other agents
+    /// claim: it waits for them (`runner::prebuild`).
+    #[serde(default)]
+    pub blocked: Option<Blocked>,
+}
+
+/// A build error in a file another agent claims, holding a job.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BlockedOn {
+    pub file: String,
+    pub line: u64,
+    pub owner: String,
+    pub message: String,
+}
+
+/// Why a queued job waits on other agents' files, and since when.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Blocked {
+    /// When its build first failed on others' files (Unix seconds).
+    pub since: f64,
+    /// When its build last failed on them.
+    pub at: f64,
+    pub on: Vec<BlockedOn>,
+    /// The files and their claimers as they were (`prebuild::stamp`): a change frees the job.
+    pub stamp: String,
+    /// The owner was told it has waited long.
+    #[serde(default)]
+    pub told: bool,
+}
+
+impl Blocked {
+    /// `canopy: crates/x/src/y.rs:42` for each file, each once.
+    pub fn whom(&self) -> String {
+        let mut parts: Vec<String> = self.on.iter().map(|o| format!("{}: {}:{}", o.owner, o.file, o.line)).collect();
+        parts.dedup();
+        parts.join(", ")
+    }
+
+    /// The line a waiting job shows.
+    pub fn waiting_line(&self, now: f64) -> String {
+        format!(
+            "waiting on {} (its build fails there; retried when the file changes or its claimer says ready; {} so far)",
+            self.whom(),
+            crate::estimate::human(now - self.since)
+        )
+    }
 }
 
 impl Job {
@@ -119,6 +174,10 @@ impl Job {
             fingerprint: None,
             built_in: None,
             rechecked: false,
+            expect_s: None,
+            running_since: None,
+            overdue: None,
+            blocked: None,
         }
     }
 
@@ -137,6 +196,8 @@ impl Job {
         self.status = Status::Queued;
         self.started = None;
         self.batch = None;
+        self.running_since = None;
+        self.overdue = None;
     }
 
     /// Ends the job with an exit as said and the code if there was one.
@@ -149,6 +210,7 @@ impl Job {
         }
         self.finished = Some(now);
         self.waiting = None;
+        self.blocked = None;
     }
 }
 

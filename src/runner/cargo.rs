@@ -48,6 +48,7 @@ pub fn run(r: &Runner, b: &CargoBatch) {
         log: build_log.clone(),
         stdout: b.exact.then(|| json.clone()),
         cancel_when: b.tickets.iter().map(|t| r.cancel_file(t)).collect(),
+        stop_when: b.tickets.iter().map(|t| r.stop_file(t)).collect(),
     };
     let who: Vec<String> = jobs.iter().map(|j| format!("{} {}", j.ticket, j.agent)).collect();
     let _ = fs::write(&build_log, format!("== batch {}: {} (for {})\n", b.id, spec.line(), who.join(", ")));
@@ -126,6 +127,10 @@ fn settle(r: &Runner, sh: &Shared, job: &Job, claims: &Claims) -> Option<Vec<Str
     let _ = fs::write(&log, format!("== {} {}: {}\n{}", job.ticket, job.agent, job.line(), sh.build_text));
     if job.cancel || *exit == Exit::Cancelled {
         r.finish(&job.ticket, &Exit::Cancelled, own);
+        return None;
+    }
+    if matches!(exit, Exit::Stopped(_)) {
+        r.finish(&job.ticket, exit, own);
         return None;
     }
     if !b.exact {
@@ -229,12 +234,13 @@ fn run_tests(r: &Runner, ticket: &str, req: &cargo_args::CargoRequest, out: &Out
             log: log.clone(),
             stdout: None,
             cancel_when: vec![r.cancel_file(ticket)],
+            stop_when: vec![r.stop_file(ticket)],
         };
         let e = r.exec.run(&spec);
         append(&log, &format!("== exit: {e}\n"));
         ran += 1;
         note(&e, &mut worst);
-        if e == Exit::Cancelled {
+        if matches!(e, Exit::Cancelled | Exit::Stopped(_)) {
             return e;
         }
     }
@@ -254,11 +260,15 @@ fn run_tests(r: &Runner, ticket: &str, req: &cargo_args::CargoRequest, out: &Out
             log: log.clone(),
             stdout: None,
             cancel_when: vec![r.cancel_file(ticket)],
+            stop_when: vec![r.stop_file(ticket)],
         };
         let e = r.exec.run(&spec);
         append(&log, &format!("== exit: {e}\n"));
         ran += 1;
         note(&e, &mut worst);
+        if matches!(e, Exit::Cancelled | Exit::Stopped(_)) {
+            return e;
+        }
     }
     if ran == 0 {
         notes.push(format!("no test binaries were built for {}", req.packages.join(", ")));

@@ -28,14 +28,47 @@ pub fn render(store: &Store, rules: &Rules, exts: &[Box<dyn Extension>], now: f6
         let _ = writeln!(s, "{line}");
     }
     claims_section(&mut s, &Claims::load(store), now);
+    let jobs = store.jobs();
+    breaking_section(&mut s, &jobs, now);
     crate::claims::stale::board_section(&mut s, store, now);
     crate::owner::board_section(&mut s, store, now);
-    let jobs = store.jobs();
     let timings = store.timings();
     running_section(&mut s, &jobs, &timings, rules, now);
     queued_section(&mut s, store, &jobs, &timings, rules, now);
     recent_section(&mut s, &jobs, rules, now);
     s
+}
+
+/// One claimed file's error and the jobs it holds.
+struct Breaking {
+    message: String,
+    held: Vec<String>,
+    since: f64,
+}
+
+/// Claimed files whose compile errors hold other agents' jobs, by claimer.
+pub fn breaking_section(s: &mut String, jobs: &[Job], now: f64) {
+    let mut lines: BTreeMap<(String, String, u64), Breaking> = BTreeMap::new();
+    for j in jobs.iter().filter(|j| j.status == crate::job::Status::Queued) {
+        let Some(b) = &j.blocked else { continue };
+        for o in &b.on {
+            let e = lines.entry((o.owner.clone(), o.file.clone(), o.line)).or_insert_with(|| Breaking {
+                message: o.message.clone(),
+                held: Vec::new(),
+                since: now,
+            });
+            e.held.push(format!("{} {}", j.ticket, j.agent));
+            e.since = e.since.min(b.since);
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let _ = writeln!(s, "\nbreaking others' jobs (they wait for a change there or `{} ready`):", cmd());
+    for ((owner, file, line), Breaking { message, held, since }) in lines {
+        let _ =
+            writeln!(s, "  {owner:<6} {file}:{line} holds {} for {}: {message}", held.join(", "), human(now - since));
+    }
 }
 
 fn hold_line(s: &mut String, store: &Store, rules: &Rules, now: f64) {
@@ -78,17 +111,12 @@ fn running_section(s: &mut String, jobs: &[Job], timings: &[Timing], rules: &Rul
     s.push_str("\nrunning:\n");
     for j in active {
         let est = estimate::of(j, timings, rules);
-        let elapsed = now - j.started.unwrap_or(now);
-        let _ = writeln!(
-            s,
-            "  {:<5} {:<6} {} [{}] {} of ~{}",
-            j.ticket,
-            j.agent,
-            j.line(),
-            j.status.word(),
-            human(elapsed),
-            human(est.secs)
-        );
+        let elapsed = now - crate::limits::began(j, rules).or(j.started).unwrap_or(now);
+        let time = match &j.overdue {
+            Some(o) => crate::limits::overdue_line(elapsed, o.estimate_s),
+            None => format!("{} of ~{}", human(elapsed), human(j.expect_s.unwrap_or(est.secs))),
+        };
+        let _ = writeln!(s, "  {:<5} {:<6} {} [{}] {time}", j.ticket, j.agent, j.line(), j.status.word());
     }
 }
 

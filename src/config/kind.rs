@@ -36,9 +36,12 @@ pub struct Kind {
     /// Higher goes first; ties by ticket.
     #[serde(default)]
     pub priority: Option<i32>,
-    /// Killed past it (0: never).
+    /// Killed past it (0: never), whatever the estimate: the ceiling.
     #[serde(default)]
     pub timeout_s: Option<u64>,
+    /// Its own values over `[limits]` (overdue and stopped by the estimate).
+    #[serde(default)]
+    pub limits: Option<crate::limits::KindLimits>,
     /// The guess before any run of the kind has been timed, in seconds.
     #[serde(default)]
     pub estimate_s: Option<u64>,
@@ -71,9 +74,18 @@ pub struct Kind {
     /// Further binaries a handler reads (recorded like the queue's own builds).
     #[serde(default)]
     pub also_binaries: Vec<Binary>,
-    /// Workspace crates a script compiles, for readiness.
+    /// Workspace crates a script compiles: others' files not ready in them
+    /// hold it, and with `prebuild` the queue builds them first.
     #[serde(default)]
     pub packages: Vec<String>,
+    /// Mode script: the cargo command its own build is, without `-p`
+    /// (`["test", "--no-run", "--lib"]` for a script running `cargo test -p
+    /// P --lib FILTER`). Before the script runs, the queue runs it once for
+    /// each of `packages` with JSON messages, so the script finds them built;
+    /// errors are put to their files' claimers, and a job whose build fails
+    /// only in files other agents claim waits for them instead of failing.
+    #[serde(default)]
+    pub prebuild: Vec<String>,
     /// Paths a job of the kind reads, from the root: another agent's unready
     /// claim there holds it. With no cargo section, a script reads the
     /// whole tree when this is absent.
@@ -188,6 +200,16 @@ impl Kind {
     pub fn env(&self) -> Vec<(String, String)> {
         let jobs = self.jobs.map(|j| ("CARGO_BUILD_JOBS".to_string(), j.to_string()));
         jobs.into_iter().chain(self.env.iter().map(|(k, v)| (k.clone(), v.clone()))).collect()
+    }
+
+    /// A script the queue builds first (`prebuild`).
+    pub fn prebuilds(&self) -> bool {
+        self.mode == Mode::Script && !self.prebuild.is_empty() && !self.packages.is_empty()
+    }
+
+    /// Whether its run compiles Rust: a script naming `packages`.
+    pub fn compiles(&self) -> bool {
+        self.mode == Mode::Script && !self.packages.is_empty()
     }
 
     /// Whether it runs on a built binary (and may wait for its build).

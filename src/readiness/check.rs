@@ -88,6 +88,7 @@ pub fn check(
         log: dir.join("ready_check.log"),
         stdout: Some(dir.join("ready_check.json")),
         cancel_when: Vec::new(),
+        stop_when: Vec::new(),
     };
     let _ = fs::write(&spec.log, format!("== readiness check before batch {batch}: {}\n", spec.line()));
     let exit = r.exec.run(&spec);

@@ -31,6 +31,8 @@ that are not theirs. agentq puts every heavy job behind one runner:
   change across files is whole (`unready` / `ready`). A job waits (up to a
   limit) on another agent's unready files in what it reads; changed files are
   also checked without asking: Rust parsed, brackets matched, quiet for a while.
+  A job whose build fails only in another agent's file waits for that file
+  instead of failing, and the board names the file and its claimer.
 - **Estimates.** Every job says when it should start and how long it takes,
   from past runs.
 - **The owner.** `hold` / `go` pause new work; `priority` puts one agent's
@@ -157,7 +159,7 @@ rebuilt binary). `launchctl bootout gui/$(id -u)/dev.agentq.myproject` stops it.
 ## Commands
 
 ```text
-submit --agent NAME [--needs N] KIND [ARGS]   queue a job; ticket first, then its ETA
+submit --agent NAME [--needs N] [--expect 20m] KIND [ARGS]   queue a job; ticket first, then its ETA
 wait TICKET [--timeout S]     its result when done; exits with the job's code (124: still running)
 result TICKET / log TICKET    its result now / its whole log
 cancel TICKET                 dropped if queued, stopped if running
@@ -167,7 +169,7 @@ claim --agent NAME PATHS... [--next WHAT --in 15m]
 unready / ready --agent NAME [PATHS]
 release --agent NAME [PATHS]  drop claims (all, and the plan, with no paths)
 claims [--stale]              who claims what; --stale: when each would be released
-notices --agent NAME          files found not ready, claims released, requests decided
+notices --agent NAME          files found not ready, claims released, requests decided, jobs overdue or stopped
 hold [--reason WHY] / go      pause new work in the held lanes / lift it
 switch [NAME [on|off]]        the owner's switches, which jobs read
 priority AGENT [--for 30m]    the owner: AGENT's jobs start first (ends by itself)
@@ -178,6 +180,50 @@ approve ID / refuse ID [--why W]   the owner decides a waiting request
 fingerprint KIND|BINARY       a cargo binary's sources now and its last build
 run / prune                   the runner (submit starts it) / old logs dropped
 ```
+
+## Limits that follow the estimate
+
+Every running job is judged against its own estimate each second. Past
+`limits.warn_after` times it (and `warn_floor_s`) it is overdue: the board says
+`overdue 6m00s of ~37s`, its result and notes say against what, and its
+requester and `limits.tell` (the owner) get a notice. Past `stop_after` times
+it (and `stop_floor_s`) it is stopped, its exit recorded as `stopped: 30 times
+its estimate of 37 s (the kind's limit is 3600 s)`, and its time is not kept
+for estimates. Only a strong estimate stops a job: `--expect` at submit, or
+the mean of at least `strong_runs` passed runs of the same request (kind and
+arguments). Anything else (other requests on the same packages, the kind's
+runs, its guess) is weak and only warns. A merged build is judged by its
+longest request's estimate, asks in one process by their sum, each
+requester's test binaries by its own; a job on a built binary from its run,
+not its binary's build. The kind's `timeout_s` stays the ceiling.
+
+## A script's own build, and a file that breaks others' jobs
+
+A script kind that compiles (a check script running `cargo test -p app --lib
+FILTER`) names its crates in `packages` and its own build in `prebuild`, the
+cargo command without `-p` (`["test", "--no-run", "--lib"]`). Before the
+script runs, the queue runs that build once for each package with cargo's
+JSON messages and the script's environment, so the script finds everything
+built and pays nothing twice. Its errors are put to their files and the
+agents claiming them, as in a cargo job, never left as the script's
+`no result (exit 101)`:
+
+- an error in the requester's own file or an unclaimed one fails the job:
+  `failed to compile: crates/x/src/y.rs:42 (unclaimed): error[E0425]: ...`,
+  then `the script did not run`;
+- when every error is in files other agents claim, the job is not failed. It
+  goes back to the queue, `waiting on canopy: crates/x/src/y.rs:42 (its build
+  fails there; ...)`, and is tried again when one of those files changes (and
+  has been quiet `readiness.quiet_s`), its claim changes, or its claimer says
+  `ready`. The claimer is told at once (`notices`, its next `submit` and
+  `wait`), and the board lists the file under `breaking others' jobs`. After
+  `limits.blocked_tell_s` the claimer and `limits.tell` are told again; after
+  `blocked_max_s` the job fails with the errors put to their files.
+
+The same applies before: a script with `packages` is held by another agent's
+unready or unparsed source in those crates (tiers 1 to 3), and without
+`prebuild` by the `cargo check` of tier 4 when `check_before_build` is on.
+A cargo job's merged build already fails no requester for another's crate.
 
 ## Config reference
 
@@ -282,6 +328,12 @@ For example, suppose the owner is UID 501 and workers are 502 and 503.
 Use a dedicated directory owned by 501 with a shared group, mode 2750,
 and trusted parent directories. The workers need traversal permission and
 the socket must inherit the shared group. The service sets socket mode 0660.
+On macOS a new directory under `/Users/Shared` may inherit `wheel`.
+Check both entries with `ls -ldn`. As the owner, use `chgrp GROUP DIR`
+before starting the listener, choosing a group both accounts belong to.
+If the listener is already running, change the group on its socket too.
+Keep directory write access exclusive to the owner.
+
 In the owner's desktop terminal run
 
 ```sh

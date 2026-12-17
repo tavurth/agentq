@@ -99,6 +99,18 @@ timeout_s = 1800
 jobs = 4
 estimate_s = 90
 
+[kinds.shaders]
+about = "scripts/shaders.sh: runs `cargo test -p b --lib FILTER` itself"
+mode = "script"
+command = ["scripts/shaders.sh", "{args}"]
+packages = ["b"]
+prebuild = ["test", "--no-run", "--lib"]
+lane = "build"
+priority = 55
+timeout_s = 1800
+jobs = 4
+estimate_s = 90
+
 [kinds.checks]
 about = "scripts/checks.sh [NAME|--quick]"
 mode = "script"

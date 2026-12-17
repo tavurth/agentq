@@ -11,6 +11,7 @@ use crate::config::{Kind, Mode};
 use crate::exec::RunSpec;
 use crate::fingerprint;
 use crate::job::Job;
+use crate::runner::prebuild::Prebuilt;
 use crate::runner::{binary_state, Runner};
 use crate::store::append;
 
@@ -82,6 +83,17 @@ pub fn run(r: &Runner, ticket: &str, notes: &[String]) {
     }
     let log = r.store.results(ticket).join("log");
     let mut own = notes.to_vec();
+    if kind.prebuilds() {
+        match crate::runner::prebuild::run(r, &job, kind) {
+            Prebuilt::Built(n) => own.extend(n),
+            Prebuilt::Blocked => return,
+            Prebuilt::Failed(exit, n) => {
+                own.extend(n);
+                r.finish(ticket, &exit, own);
+                return;
+            }
+        }
+    }
     let (args, timed) = run_args(kind, &job.args);
     if timed {
         own.push(format!("timed: run without {}", kind.untimed_args.join(" ")));
@@ -105,6 +117,7 @@ pub fn run(r: &Runner, ticket: &str, notes: &[String]) {
         log: log.clone(),
         stdout: None,
         cancel_when: vec![r.cancel_file(ticket)],
+        stop_when: vec![r.stop_file(ticket)],
     };
     append(&log, &format!("\n== {ticket} {}: {}\n", job.agent, spec.line()));
     let started = job.started.unwrap_or_else(crate::store::now);

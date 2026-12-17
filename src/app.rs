@@ -49,15 +49,16 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
     let c = cmd();
     let mut s = format!(
         "{c}: the agents' job queue
-  {c} submit --agent NAME [--needs built|any|crates=A,B|fingerprint=H] KIND [ARGS]
-                                 queue a job; prints its ticket first, then its ETA
+  {c} submit --agent NAME [--needs built|any|crates=A,B|fingerprint=H] [--expect 20m] KIND [ARGS]
+                                 queue a job; prints its ticket first, then its ETA;
+                                 --expect: how long it takes, when you know it is long
   {c} wait TICKET [--timeout S]  wait for it; its result; exits with its code
   {c} result TICKET              its result now (status, exit, log, files, notes)
   {c} log TICKET                 its whole log
   {c} cancel TICKET              drop it, or stop it if running
   {c} board                      hold, runner, claims, requests, running, queued with ETAs, recent
   {c} kinds                      the job kinds in the config
-  {c} notices --agent NAME       your files found not ready, released claims, decided requests (read once)
+  {c} notices --agent NAME       your files found not ready, released claims, decided requests, overdue or stopped jobs (read once)
   {c} priority AGENT [--for 30m] the owner: AGENT's jobs start first (ends by itself)
   {c} priority --agent ME --for 30m --why WHY   an agent asks the owner for its own priority
   {c} priority off [AGENT]       the owner ends it; an agent may end its own (--agent NAME)
@@ -248,7 +249,8 @@ pub fn dispatch(
             let who = cli::agent(&mut args)?;
             let text = crate::readiness::take_notices(store, &who)
                 + crate::claims::stale::notices_for(store, &who).trim_start()
-                + crate::owner::notices_for(store, &who).trim_start();
+                + crate::owner::notices_for(store, &who).trim_start()
+                + crate::limits::notices_for(store, &who).trim_start();
             ok(if text.is_empty() { format!("no notices for {who}") } else { text })
         }
         "board" => ok(board::render(store, rules, env.exts, now())),

@@ -18,6 +18,7 @@ pub mod extension;
 pub mod fingerprint;
 pub mod graph;
 pub mod job;
+pub mod limits;
 pub mod names;
 pub mod needs;
 pub mod outside;
