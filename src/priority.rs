@@ -14,7 +14,7 @@ use crate::config::Rules;
 use crate::estimate::{brief, human, parse_duration};
 use crate::names::cmd;
 use crate::owner::{Ask, Gate};
-use crate::store::{read_json, write_json, Store};
+use crate::store::{load_state, read_state, save_json, Store};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Grant {
@@ -30,12 +30,19 @@ pub struct Grants {
 }
 
 impl Grants {
+    /// The grants to read; a file that cannot be read is warned of and read as none.
     pub fn load(store: &Store) -> Grants {
-        read_json(&store.path("priority.json")).unwrap_or_default()
+        load_state(&store.path("priority.json"), "the priority grants")
     }
 
-    pub fn save(&self, store: &Store) {
-        write_json(&store.path("priority.json"), self).expect("priority.json writes");
+    /// The grants to change, under the state lock: a file that cannot be
+    /// read is an error, never written over.
+    pub fn load_to_change(store: &Store) -> Result<Grants, String> {
+        read_state(&store.path("priority.json"), "the priority grants")
+    }
+
+    pub fn save(&self, store: &Store) -> Result<(), String> {
+        save_json(&store.path("priority.json"), self, "save the priority grants to")
     }
 
     /// The grants still running at `now`.
@@ -99,16 +106,16 @@ pub fn command(
             if rest.iter().any(|a| *a != me) {
                 return Err(format!("{me} may give up only its own priority; the owner ends another's"));
             }
-            Ok(revoke(store, Some(&me), now))
+            revoke(store, Some(&me), now)
         }
         (["off"], None) => {
             gate.allow(&ask(None, "end every agent's priority", None, vec!["priority".into(), "off".into()]))?;
-            Ok(revoke(store, None, now))
+            revoke(store, None, now)
         }
         (["off", who], None) => {
             let replay = vec!["priority".into(), "off".into(), who.to_string()];
             gate.allow(&ask(None, &format!("end {who}'s priority"), None, replay))?;
-            Ok(revoke(store, Some(who), now))
+            revoke(store, Some(who), now)
         }
         ([who], Some(me)) if *who != me => {
             Err(format!("{me}: an agent asks priority only for itself ({c} priority --agent {me} --for 30m --why WHY)"))
@@ -151,24 +158,24 @@ fn grant(store: &Store, rules: &Rules, gate: &Gate, wish: Wish, now: f64) -> Res
         false => format!("give {who} priority for {}", brief(secs)),
     };
     gate.allow(&ask(me, &facts, why, replay))?;
-    let _g = store.lock();
-    let mut g = Grants::load(store);
+    let _g = store.lock()?;
+    let mut g = Grants::load_to_change(store)?;
     g.grant(who, now, secs);
-    g.save(store);
+    g.save(store)?;
     Ok(format!(
         "{who} has priority for {}: its queued jobs start first in each lane; running jobs finish; holds and unready files still hold it",
         human(secs)
     ))
 }
 
-fn revoke(store: &Store, agent: Option<&str>, now: f64) -> String {
-    let _g = store.lock();
-    let mut g = Grants::load(store);
+fn revoke(store: &Store, agent: Option<&str>, now: f64) -> Result<String, String> {
+    let _g = store.lock()?;
+    let mut g = Grants::load_to_change(store)?;
     let n = g.revoke(agent, now);
-    g.save(store);
-    match (agent, n) {
+    g.save(store)?;
+    Ok(match (agent, n) {
         (Some(a), 0) => format!("{a} had no priority"),
         (Some(a), _) => format!("{a}'s priority ended"),
         (None, n) => format!("{n} grants of priority ended"),
-    }
+    })
 }

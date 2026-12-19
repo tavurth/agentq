@@ -65,7 +65,7 @@ fn a_priority_agents_jobs_go_first_and_the_kinds_order_holds_within_each_class()
         std::slice::from_ref(&b_check),
         "B's check before B's test"
     );
-    r.store.update(&b_check, |j| j.status = agentq::job::Status::Passed);
+    r.store.update(&b_check, |j| j.status = agentq::job::Status::Passed).unwrap();
     assert_eq!(cargo_tickets(&plan_with(&r, "build", None, &["B"])), [b_test], "B's test before A's check");
     let order: Vec<String> = plan::order(&r.store.jobs(), &r.rules, &BTreeSet::from(["B".to_string()]))
         .iter()
@@ -152,7 +152,7 @@ fn a_priority_job_still_waits_on_another_agents_unready_files_and_others_go_mean
     let mut c = Claims::default();
     c.claim("C", &["crates/c/src/lib.rs".into()], now());
     c.set_ready("C", &[], false);
-    c.save(&r.store);
+    c.save(&r.store).unwrap();
     let a = submit(&r, "A", &["check", "-p", "a"], None);
     let b = submit(&r, "B", &["check", "-p", "c", "--lib"], None);
     let p = plan_with(&r, "build", None, &["B"]);
@@ -168,7 +168,7 @@ fn the_runner_reads_the_grant_and_the_board_shows_it() {
     let b = submit(&r, "B", &["check", "-p", "b", "--lib"], None);
     let mut g = Grants::default();
     g.grant("B", now(), 600.0);
-    g.save(&r.store);
+    g.save(&r.store).unwrap();
     assert!(r.tick("build"));
     assert_eq!(job(&r, &b).status, agentq::job::Status::Passed);
     assert!(calls.lock().unwrap()[0].args.iter().any(|a| a == "b"), "B's check ran first");

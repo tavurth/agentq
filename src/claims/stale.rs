@@ -9,7 +9,6 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as _;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -126,17 +125,18 @@ pub fn assess(
 
 /// Releases the stale claims and plans; what it released. The files are
 /// looked at outside the state lock; under it, each release is checked
-/// again against the claims and jobs as they are then.
-pub fn sweep(store: &Store, root: &Path, rules: &ClaimRules, now: f64) -> Vec<Released> {
+/// again against the claims and jobs as they are then. The lock or the
+/// claims failing is an error, and nothing is released.
+pub fn sweep(store: &Store, root: &Path, rules: &ClaimRules, now: f64) -> Result<Vec<Released>, String> {
     let claims = Claims::load(store);
     if claims.claims.is_empty() && claims.plans.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let touch = |p: &str, after: f64| last_touch(root, p, after);
     let stale: Vec<Verdict> =
         assess(&claims, &store.jobs(), rules, now, &touch).into_iter().filter(|v| v.stale(rules, now)).collect();
-    let _g = store.lock();
-    let mut claims = Claims::load(store);
+    let _g = store.lock()?;
+    let mut claims = Claims::load_to_change(store)?;
     let jobs = store.jobs();
     let mut out = Vec::new();
     for v in stale.iter().filter(|v| !busy(&jobs, &v.agent)) {
@@ -163,7 +163,7 @@ pub fn sweep(store: &Store, root: &Path, rules: &ClaimRules, now: f64) -> Vec<Re
         .map(|(a, _)| a.clone())
         .collect();
     for a in idle_plans {
-        let p = claims.plans.remove(&a).expect("listed above");
+        let p = claims.plans.remove(&a).expect("the idle plans were listed from these claims");
         out.push(Released {
             agent: a,
             path: format!("next: {}", p.what),
@@ -174,25 +174,24 @@ pub fn sweep(store: &Store, root: &Path, rules: &ClaimRules, now: f64) -> Vec<Re
         });
     }
     if out.is_empty() {
-        return out;
+        return Ok(out);
     }
-    claims.save(store);
+    claims.save(store)?;
     record(store, &out);
-    out
+    Ok(out)
 }
 
+/// The releases kept for `claims --stale` and told to their agents; a
+/// failure is warned once with the path.
 fn record(store: &Store, released: &[Released]) {
-    let _ = fs::create_dir_all(store.path("notices"));
-    let open = |p: &Path| fs::OpenOptions::new().create(true).append(true).open(p);
-    if let Ok(mut f) = open(&store.path("released.jsonl")) {
-        for r in released {
-            let _ = writeln!(f, "{}", serde_json::to_string(r).expect("a release serializes"));
-        }
-    }
+    crate::store::notices_dir(store);
+    // A struct of strings, numbers and a bool always serializes.
+    let lines: String =
+        released.iter().map(|r| serde_json::to_string(r).expect("a release serializes") + "\n").collect();
+    crate::store::append(&store.path("released.jsonl"), &lines);
     for r in released {
-        if let Ok(mut f) = open(&store.path(&format!("notices/{}.released", r.agent))) {
-            let _ = writeln!(f, "{} (`{} claim` again if you still work there)", r.line(), crate::names::cmd());
-        }
+        let line = format!("{} (`{} claim` again if you still work there)\n", r.line(), crate::names::cmd());
+        crate::store::append(&store.path(&format!("notices/{}.released", r.agent)), &line);
     }
 }
 

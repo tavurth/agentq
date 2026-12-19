@@ -25,14 +25,14 @@ pub fn claim(store: &Store, root: &Path, mut args: Vec<String>) -> Result<String
         return Err(format!("{} claim --agent NAME PATHS... [--next WHAT --in 15m]", cmd()));
     }
     let t = now();
-    let _g = store.lock();
-    let mut c = Claims::load(store);
+    let _g = store.lock()?;
+    let mut c = Claims::load_to_change(store)?;
     c.claim(&who, &ps, t);
     if let Some(what) = next {
         let at = t + within.as_deref().map(parse_duration).transpose()?.unwrap_or(0.0);
         c.plans.insert(who.clone(), Plan { what, at });
     }
-    c.save(store);
+    c.save(store)?;
     let mut out =
         format!("{who} claims {} (`{} unready --agent {who}` while a change spans files)", ps.join(", "), cmd());
     out.push_str(&crate::claims::stale::notices_for(store, &who));
@@ -46,24 +46,24 @@ pub fn claim(store: &Store, root: &Path, mut args: Vec<String>) -> Result<String
 pub fn release(store: &Store, root: &Path, mut args: Vec<String>) -> Result<String, String> {
     let who = agent(&mut args)?;
     let ps = paths(&args, root);
-    let _g = store.lock();
-    let mut c = Claims::load(store);
+    let _g = store.lock()?;
+    let mut c = Claims::load_to_change(store)?;
     let before = c.claims.len();
     c.release(&who, &ps);
-    c.save(store);
+    c.save(store)?;
     Ok(format!("{who} released {} claims", before - c.claims.len()))
 }
 
 pub fn ready(store: &Store, root: &Path, mut args: Vec<String>, ready: bool) -> Result<String, String> {
     let who = agent(&mut args)?;
     let ps = paths(&args, root);
-    let _g = store.lock();
-    let mut c = Claims::load(store);
+    let _g = store.lock()?;
+    let mut c = Claims::load_to_change(store)?;
     let n = c.set_ready(&who, &ps, ready);
     if ready {
         c.said_ready.insert(who.clone(), now());
     }
-    c.save(store);
+    c.save(store)?;
     if n == 0 {
         return Err(format!("{who} has no claims there: `{} claim --agent {who} PATHS` first", cmd()));
     }

@@ -103,7 +103,7 @@ pub fn run(r: &Runner, ticket: &str, notes: &[String]) {
             let path = b.path();
             let fp = recorded_fingerprint(r, &path);
             own.push(ran_on(&path, &fp, job.rebuilt));
-            r.store.update(ticket, |j| j.fingerprint = Some(fp));
+            r.update(ticket, |j| j.fingerprint = Some(fp));
             (r.root.join(path).to_string_lossy().to_string(), args)
         }
         _ => script_line(kind, &args, &r.root, ticket, &r.store.results(ticket)),
@@ -130,7 +130,7 @@ pub fn run(r: &Runner, ticket: &str, notes: &[String]) {
         let claims = Claims::load(&r.store);
         own.extend(attribute::from_log(&text, &r.root).iter().map(|d| attribute::describe(d, &claims)));
     }
-    r.store.update(ticket, |j| j.pngs = pngs.iter().map(|p| p.to_string_lossy().into()).collect());
+    r.update(ticket, |j| j.pngs = pngs.iter().map(|p| p.to_string_lossy().into()).collect());
     r.finish(ticket, &exit, own);
 }
 
@@ -175,7 +175,7 @@ pub fn changed_since_built(r: &Runner, job: &Job, path: &str) -> Option<String> 
 /// back before (it then runs on the binary as it is, and says so).
 pub fn send_back(r: &Runner, ticket: &str, why: &str) -> bool {
     let mut sent = false;
-    r.store.update(ticket, |j| {
+    r.update(ticket, |j| {
         if j.rechecked {
             j.notes.push(format!("{why}; already sent back once, so it runs on it as it is"));
             return;

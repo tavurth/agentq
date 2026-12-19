@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{read_json, write_json, Store};
+use crate::store::{load_state, read_state, save_json, Store};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -54,12 +54,19 @@ pub struct Requests {
 const KEEP_S: f64 = 86400.0;
 
 impl Requests {
+    /// The requests to show; a file that cannot be read is warned of and read as none.
     pub fn load(store: &Store) -> Requests {
-        read_json(&store.path("requests.json")).unwrap_or_default()
+        load_state(&store.path("requests.json"), "the owner's requests")
     }
 
-    pub fn save(&self, store: &Store) {
-        write_json(&store.path("requests.json"), self).expect("requests.json writes");
+    /// The requests to change, under the state lock: a file that cannot be
+    /// read is an error, never written over.
+    pub fn load_to_change(store: &Store) -> Result<Requests, String> {
+        read_state(&store.path("requests.json"), "the owner's requests")
+    }
+
+    pub fn save(&self, store: &Store) -> Result<(), String> {
+        save_json(&store.path("requests.json"), self, "save the owner's requests to")
     }
 
     /// Marks open requests past their time expired and forgets old outcomes.
@@ -80,13 +87,13 @@ impl Requests {
     }
 
     /// Changes one request under the state lock and saves them all.
-    pub fn update(store: &Store, id: &str, f: impl FnOnce(&mut Request)) {
-        let _g = store.lock();
-        let mut all = Requests::load(store);
+    pub fn update(store: &Store, id: &str, f: impl FnOnce(&mut Request)) -> Result<(), String> {
+        let _g = store.lock()?;
+        let mut all = Requests::load_to_change(store)?;
         if let Some(r) = all.get_mut(id) {
             f(r);
         }
-        all.save(store);
+        all.save(store)
     }
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Request> {

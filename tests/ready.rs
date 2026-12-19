@@ -17,7 +17,7 @@ fn claim(r: &agentq::runner::Runner, agent: &str, path: &str, ready: bool) {
     let mut c = Claims::load(&r.store);
     c.claim(agent, &[path.to_string()], now());
     c.set_ready(agent, &[path.to_string()], ready);
-    c.save(&r.store);
+    c.save(&r.store).unwrap();
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn an_unready_claim_holds_others_builds_until_the_wait_runs_out() {
     assert_eq!(j.status, Status::Queued);
     assert!(j.waiting.as_deref().unwrap().starts_with("waiting on DEV (crates/a/src unready)"), "{:?}", j.waiting);
     assert_eq!(job(&r, &c_only).status, Status::Queued, "c builds a too");
-    r.store.update(&theirs, |j| j.submitted -= 601.0);
+    r.store.update(&theirs, |j| j.submitted -= 601.0).unwrap();
     drain(&r);
     let j = job(&r, &theirs);
     assert_eq!(j.status, Status::Passed);

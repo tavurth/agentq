@@ -123,7 +123,7 @@ fn a_build_that_saw_its_sources_move_is_checked_again_once() {
     let path = "target/debug/shot";
     let mut rec = fingerprint::records(&r.store).remove(path).unwrap();
     rec.fingerprint = format!("uncertain-{}", rec.fingerprint);
-    fingerprint::save_record(&r.store, path, rec);
+    fingerprint::save_record(&r.store, path, rec).unwrap();
     drain(&r);
     let j = job(&r, &t);
     assert_eq!(j.status, Status::Passed, "{:?}", j.notes);
@@ -207,7 +207,7 @@ fn an_agent_with_unready_data_never_shares_a_process_with_another() {
     let mut cl = Claims::load(&r.store);
     cl.claim("A", &["crates/c/data/styles.toml".into()], now());
     cl.set_ready("A", &["crates/c/data/styles.toml".into()], false);
-    cl.save(&r.store);
+    cl.save(&r.store).unwrap();
     let a = submit(&r, "A", &["shot", "x", "--quick", "--out", "target/a"], None);
     let b = submit(&r, "B", &["shot", "y", "--quick", "--out", "target/b"], None);
     drain(&r);

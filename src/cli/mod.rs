@@ -14,7 +14,7 @@ use crate::job::{Job, Status};
 use crate::names::{cmd, env, env_var};
 use crate::needs::Needs;
 use crate::owner::{Ask, Gate};
-use crate::store::{now, Hold, Store};
+use crate::store::{describe, now, warn_once, Hold, Store};
 
 /// A flag's value taken out of `args` (`--agent NAME`).
 pub fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
@@ -98,11 +98,11 @@ pub fn submit(
         ext.check(k, &args)?;
     }
     let job = {
-        let g = store.lock();
-        let ticket = store.next_ticket(&g);
+        let g = store.lock()?;
+        let ticket = store.next_ticket(&g)?;
         let mut job = request(rules, &agent, &kind, args, needs, &ticket, now())?;
         job.expect_s = expect;
-        store.write_job(&job);
+        store.write_job(&job)?;
         job
     };
     let timings = store.timings();
@@ -222,10 +222,12 @@ pub fn cancel(store: &Store, ticket: &str) -> Result<String, String> {
             Status::Queued => j.finish(&crate::exec::Exit::Cancelled, t),
             s if s.active() => j.cancel = true,
             _ => {}
-        })
+        })?
         .ok_or_else(|| format!("no ticket {ticket}"))?;
     if job.status.active() {
-        let _ = std::fs::write(store.results(ticket).join("cancel"), "");
+        let path = store.results(ticket).join("cancel");
+        std::fs::write(&path, "")
+            .map_err(|e| describe(&format!("ask the runner to stop {ticket}: write"), &path, &e))?;
         return Ok(format!("{ticket}: asked to stop ({}); its result says when it has", job.status.word()));
     }
     Ok(format!("{ticket}: {}", job.status.word()))
@@ -250,8 +252,8 @@ pub fn hold(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String,
     };
     gate.allow(&ask)?;
     let by = asker.unwrap_or_else(|| "owner".into());
-    let _g = store.lock();
-    store.set_hold(Some(&Hold { reason: reason.clone(), by: by.clone(), since: now() }));
+    let _g = store.lock()?;
+    store.set_hold(Some(&Hold { reason: reason.clone(), by: by.clone(), since: now() }))?;
     Ok(format!(
         "HOLD on by {by}: {reason}. Running jobs finish; nothing new starts; submits still queue. `{} go` lifts it.",
         cmd()
@@ -264,23 +266,35 @@ pub fn go(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String, S
     let mut replay = vec!["go".to_string()];
     replay.extend(flag_words("--agent", asker.as_ref()));
     gate.allow(&Ask { action: "go".into(), agent: asker, facts: "lift the hold".into(), words: None, replay })?;
-    let _g = store.lock();
+    let _g = store.lock()?;
     let was = store.hold(0, now());
-    store.set_hold(None);
+    store.set_hold(None)?;
     Ok(match was {
         Some(h) => format!("hold lifted (was {}: {}, for {})", h.by, h.reason, human(now() - h.since)),
         None => "no hold was on".into(),
     })
 }
 
-/// Starts a runner, detached in its own process group, when none holds the lock.
+/// Starts a runner, detached in its own process group, when none holds the
+/// lock. One that cannot be started is warned of: its jobs wait until one runs.
 pub fn ensure_runner(store: &Store, root: &Path) -> Option<String> {
     if crate::runner::running(store).is_some() || std::env::var_os(env_var("NO_AUTOSTART")).is_some() {
         return None;
     }
-    let exe = std::env::current_exe().ok()?;
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(store.path("runner.log")).ok()?;
-    let mut command = std::process::Command::new(exe);
+    let started = start_runner(store, root);
+    started.map_err(|e| warn_once(&format!("{e}; queued jobs wait until a runner runs (`{} run`)", cmd()))).ok()
+}
+
+fn start_runner(store: &Store, root: &Path) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("could not start a runner: its own path: {e}"))?;
+    let log_path = store.path("runner.log");
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| describe("start a runner: open its log", &log_path, &e))?;
+    let log2 = log.try_clone().map_err(|e| describe("start a runner: share its log", &log_path, &e))?;
+    let mut command = std::process::Command::new(&exe);
     if let Some(config) = crate::app::RUNNER_CONFIG.get() {
         command.env("AGENTQ_CONFIG", config);
     }
@@ -288,10 +302,10 @@ pub fn ensure_runner(store: &Store, root: &Path) -> Option<String> {
         .arg("run")
         .current_dir(root)
         .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone().ok()?)
+        .stdout(log2)
         .stderr(log)
         .process_group(0)
         .spawn()
-        .ok()?;
-    Some(format!("runner started (pid {})", child.id()))
+        .map_err(|e| format!("could not start a runner: {}: {e}", exe.display()))?;
+    Ok(format!("runner started (pid {})", child.id()))
 }

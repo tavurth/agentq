@@ -7,7 +7,7 @@ use super::decide::notify;
 use super::requests::{Request, Requests, State};
 use super::{Ask, Asked, Gate};
 use crate::estimate::human;
-use crate::store::now;
+use crate::store::{now, warned};
 
 impl Gate<'_> {
     pub(super) fn agent(&self, agent: &str, ask: &Ask) -> Result<(), String> {
@@ -15,8 +15,8 @@ impl Gate<'_> {
         let t = now();
         let presence = self.approver.presence() && self.approver.available();
         let id = {
-            let _g = self.store.lock();
-            let mut all = Requests::load(self.store);
+            let _g = self.store.lock()?;
+            let mut all = Requests::load_to_change(self.store)?;
             all.tidy(t);
             if let Some(why) = all.limit(agent, self.rules.refusal_cooldown_s, t) {
                 return Err(why);
@@ -39,7 +39,7 @@ impl Gate<'_> {
                 outcome: None,
             };
             let id = all.add(r);
-            all.save(self.store);
+            all.save(self.store)?;
             id
         };
         if !presence {
@@ -66,7 +66,7 @@ impl Gate<'_> {
                 r.decided = Some(now());
                 r.outcome = out.as_ref().err().cloned();
             }
-        });
+        })?;
         out
     }
 
@@ -79,16 +79,8 @@ impl Gate<'_> {
         if !self.approver.presence() {
             return None;
         }
-        let req = {
-            let _g = self.store.lock();
-            let mut all = Requests::load(self.store);
-            all.tidy(now());
-            let r = all.requests.iter_mut().find(|r| r.state == State::Pending)?;
-            r.state = State::Prompting;
-            let req = r.clone();
-            all.save(self.store);
-            req
-        };
+        // The runner asks again at its next look: a state it cannot keep is warned of once.
+        let req = warned(self.take_pending()).flatten()?;
         let ask = Ask {
             action: req.action.clone(),
             agent: Some(req.agent.clone()),
@@ -98,11 +90,11 @@ impl Gate<'_> {
         };
         let (state, said) = match self.approver.approve(&self.prompt(&ask), self.timeout()) {
             Verdict::Unavailable(why) => {
-                Requests::update(self.store, &req.id, |r| {
+                warned(Requests::update(self.store, &req.id, |r| {
                     if r.state == State::Prompting {
                         r.state = State::Pending;
                     }
-                });
+                }));
                 return Some(Asked::Unavailable(why));
             }
             Verdict::Approved => (State::Approved, None),
@@ -115,10 +107,11 @@ impl Gate<'_> {
                 )),
             ),
         };
-        Requests::update(self.store, &req.id, |r| {
+        // The owner's decision is acted on even if it cannot be kept: warned of.
+        warned(Requests::update(self.store, &req.id, |r| {
             r.state = state;
             r.decided = Some(now());
-        });
+        }));
         let outcome = match said {
             Some(s) => Err(s),
             None => replay(&req).map_err(|e| format!("approved, but it failed: {e}")),
@@ -126,9 +119,21 @@ impl Gate<'_> {
         let text = match &outcome {
             Ok(s) | Err(s) => s.clone(),
         };
-        Requests::update(self.store, &req.id, |r| r.outcome = Some(text.clone()));
+        warned(Requests::update(self.store, &req.id, |r| r.outcome = Some(text.clone())));
         let verdict = if state == State::Approved { "approved" } else { "not approved" };
         notify(self.store, &req.agent, &format!("your request {} ({}) was {verdict}: {text}", req.id, req.facts));
         Some(Asked::Decided(outcome.map(|s| format!("request {} approved: {s}", req.id))))
+    }
+
+    /// The oldest request waiting for the owner, marked as being asked now.
+    fn take_pending(&self) -> Result<Option<Request>, String> {
+        let _g = self.store.lock()?;
+        let mut all = Requests::load_to_change(self.store)?;
+        all.tidy(now());
+        let Some(r) = all.requests.iter_mut().find(|r| r.state == State::Pending) else { return Ok(None) };
+        r.state = State::Prompting;
+        let req = r.clone();
+        all.save(self.store)?;
+        Ok(Some(req))
     }
 }

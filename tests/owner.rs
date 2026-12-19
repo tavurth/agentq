@@ -125,7 +125,7 @@ fn pending_requests_expire() {
     ask_priority(&r, &g, "ALI", "x").unwrap_err();
     let mut all = Requests::load(&r.store);
     all.requests[0].until = now() - 1.0;
-    all.save(&r.store);
+    all.save(&r.store).unwrap();
     assert!(decide(&r, &g, "r1", true, None).unwrap_err().contains("Expired"));
     assert_eq!(Requests::load(&r.store).requests[0].state, State::Expired);
     assert!(ask_priority(&r, &g, "ALI", "y").unwrap_err().contains("request r2"), "an expired request frees the agent");

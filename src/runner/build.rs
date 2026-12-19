@@ -44,7 +44,11 @@ pub fn run(r: &Runner, batch: &str, binaries: &[Binary], release: bool, tickets:
         stop_when: Vec::new(),
     };
     let who: Vec<String> = jobs.iter().map(|j| format!("{} {}", j.ticket, j.agent)).collect();
-    let _ = fs::write(&build_log, format!("== batch {batch}: {} (for {})\n", spec.line(), who.join(", ")));
+    crate::store::or_warn(
+        fs::write(&build_log, format!("== batch {batch}: {} (for {})\n", spec.line(), who.join(", "))),
+        "write the log",
+        &build_log,
+    );
     let exit = r.exec.run(&spec);
     let out = cargo_json::parse(&fs::read_to_string(&json).unwrap_or_default(), &r.root, &graph);
     append(&build_log, &format!("{}== build exit: {exit}\n", out.diagnostics_section()));
@@ -53,7 +57,11 @@ pub fn run(r: &Runner, batch: &str, binaries: &[Binary], release: bool, tickets:
     let claims = Claims::load(&r.store);
     for job in &jobs {
         let log = r.store.results(&job.ticket).join("log");
-        let _ = fs::write(&log, format!("== {} {}: {}\n{build_text}", job.ticket, job.agent, job.line()));
+        crate::store::or_warn(
+            fs::write(&log, format!("== {} {}: {}\n{build_text}", job.ticket, job.agent, job.line())),
+            "write the log",
+            &log,
+        );
         let mut own: Vec<String> = notes.to_vec();
         if job.cancel || exit == Exit::Cancelled {
             r.finish(&job.ticket, &Exit::Cancelled, own);
@@ -64,7 +72,7 @@ pub fn run(r: &Runner, batch: &str, binaries: &[Binary], release: bool, tickets:
         };
         if let Some((_, n)) = built_notes.iter().find(|(p, _)| *p == bin.path()) {
             own.extend(n.iter().cloned());
-            r.store.update(&job.ticket, |j| {
+            r.update(&job.ticket, |j| {
                 j.status = Status::Queued;
                 j.rebuilt = true;
                 j.built_in = Some(batch.to_string());
@@ -110,7 +118,11 @@ pub fn record(
         let (rec, note) = fingerprint::after_build(pre, &post, graph, batch, now());
         let mut n = vec![format!("{} {how} in batch {batch}: fingerprint {}", b.path(), rec.fingerprint)];
         n.extend(note);
-        fingerprint::save_record(&r.store, &b.path(), rec);
+        if let Err(e) = fingerprint::save_record(&r.store, &b.path(), rec) {
+            crate::store::warn_once(&format!(
+                "run: batch {batch}: its build is not kept, so the next run builds again: {e}"
+            ));
+        }
         notes.push((b.path(), n));
     }
     notes

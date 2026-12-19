@@ -73,7 +73,7 @@ fn compile_errors_go_to_the_claimer_and_innocent_requesters_build_again_alone() 
         let mut c = Claims::load(&r.store);
         c.claim("DEV", &["crates/b/src".into()], now());
         c.set_ready("DEV", &[], true);
-        c.save(&r.store);
+        c.save(&r.store).unwrap();
     }
     let t1 = submit(&r, "FAY", &["test", "-p", "a"], None);
     let t2 = submit(&r, "GUS", &["test", "-p", "b"], None);
@@ -131,11 +131,11 @@ fn a_queued_job_cancels_at_once_and_a_dead_runners_jobs_go_round_again() {
     agentq::cli::cancel(&r.store, &t1).unwrap();
     assert_eq!(job(&r, &t1).status, Status::Cancelled);
     let t2 = submit(&r, "A", &["check", "-p", "b"], None);
-    r.store.update(&t2, |j| j.status = Status::Building);
-    r.recover();
+    r.store.update(&t2, |j| j.status = Status::Building).unwrap();
+    r.recover().unwrap();
     assert_eq!((job(&r, &t2).status, job(&r, &t2).attempts), (Status::Queued, 1));
-    r.store.update(&t2, |j| j.status = Status::Running);
-    r.recover();
+    r.store.update(&t2, |j| j.status = Status::Running).unwrap();
+    r.recover().unwrap();
     let j = job(&r, &t2);
     assert_eq!(j.status, Status::Failed, "max_attempts 2");
     assert!(j.exit.unwrap().starts_with("not run"));

@@ -2,11 +2,42 @@
 
 ## Unreleased
 
-- A state lock that cannot be opened or taken now says why: the file, the
-  error, and for a refused permission the account running agentq, the
-  owners and modes of the lock and its folder, and the `chmod g+w` that
-  makes a queue shared between accounts usable by both (it was a bare
-  `expect` panic: "the queue's state.lock opens").
+- Errors instead of panics: a queue file or folder that cannot be opened,
+  read or written ends the command with one message and exit code 2 (it was
+  an `expect` panic and a backtrace, such as "the queue's state.lock
+  opens"). The message says what agentq was doing, the path, the system's
+  error in words and the fix: for a refused permission the account running
+  agentq, the owners and modes of the file and its folder, and the `chmod`
+  that lets it in (`-R g+w` on the state folder for a queue shared between
+  accounts); a full disk, a read-only disk, a missing state folder and a
+  file in a folder's place each get their own. `store::describe` makes
+  these messages; `warn_once`, `or_warn` and `warned` warn once on stderr.
+- A state file that cannot be read (unreadable, or not the JSON agentq
+  writes) is no longer read as empty and then written over by the next
+  change: the change fails naming it, and readers warn once. New
+  `load_to_change` on `Claims`, `Grants` and `Requests`, and
+  `store::read_state` / `load_state`. A `next_ticket` counter that cannot
+  be read is an error, not counted again from 1 over older jobs.
+- Write failures that were ignored now warn once with the path: notices,
+  released claims, job log headers, the readiness and hash caches, the
+  runner's pid and dialog state, results folders. `cancel` fails when it
+  cannot leave the stop request; `go` fails when the hold cannot be lifted.
+  A failed write no longer leaves its temporary copy behind.
+- The runner carries on past a job file it cannot write, saying it once in
+  `runner.log` with the ticket and path; while the state lock fails no job
+  starts and work resumes once it can. A runner that cannot be started is
+  warned of by `submit` and `wait`. `board` finds a runner whose lock file
+  belongs to another account (opened to read).
+- Config errors name the file, the line and the key, and quote the line:
+  `agentq.toml:7: kinds.run.estimate: unknown field ...`; a config that
+  cannot be read says why, with the owner and mode.
+- Library changes for these: `Store::lock`, `next_ticket`, `next_batch`,
+  `write_job`, `set_hold`, `add_timing`, `update` (now
+  `Result<Option<Job>, String>`), `Claims::save`, `Grants::save`,
+  `Requests::save` and `update`, `fingerprint::save_record`,
+  `claims::stale::sweep`, `Runner::recover` and `Runner::serve` return a
+  `Result`. `Rules::load` and `Rules::parse` are unchanged but for their
+  messages.
 
 - A script kind's own build (`prebuild`, for each of its `packages`) is run
   by the queue first with cargo's JSON messages: its errors are put to their

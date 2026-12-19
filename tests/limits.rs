@@ -32,17 +32,19 @@ fn past(r: &Runner, line: &[&str], secs: f64) {
     j.status = Status::Passed;
     j.started = Some(NOW - 3600.0 - secs);
     j.finished = Some(NOW - 3600.0);
-    r.store.write_job(&j);
+    r.store.write_job(&j).unwrap();
 }
 
 /// The request running for `ago` seconds in batch `batch`.
 fn running(r: &Runner, agent: &str, line: &[&str], ago: f64, status: Status, batch: &str) -> String {
     let t = submit(r, agent, line, None);
-    r.store.update(&t, |j| {
-        j.status = status;
-        j.started = Some(NOW - ago);
-        j.batch = Some(batch.into());
-    });
+    r.store
+        .update(&t, |j| {
+            j.status = status;
+            j.started = Some(NOW - ago);
+            j.batch = Some(batch.into());
+        })
+        .unwrap();
     t
 }
 
@@ -126,11 +128,13 @@ fn expect_is_used_in_place_of_the_estimate() {
     let t = out.lines().next().unwrap().to_string();
     let j = job(&r, &t);
     assert_eq!((j.expect_s, j.args.clone()), (Some(1200.0), vec!["-p".to_string(), "a".into()]));
-    r.store.update(&t, |j| {
-        j.status = Status::Building;
-        j.started = Some(NOW - 3000.0);
-        j.batch = Some("b1".into());
-    });
+    r.store
+        .update(&t, |j| {
+            j.status = Status::Building;
+            j.started = Some(NOW - 3000.0);
+            j.batch = Some("b1".into());
+        })
+        .unwrap();
     r.watch_limits(NOW);
     assert!(job(&r, &t).overdue.is_none(), "3000 s is under 3 times 20m");
     r.watch_limits(NOW + 1000.0);
@@ -160,7 +164,7 @@ fn a_merged_build_is_judged_whole_and_test_runs_apart() {
     assert!(stop_line(&r, &b).is_some() && stop_line(&r, &a2).is_some(), "both strong: the build stops");
     let ta = running(&r, "A", &["test", "-p", "a"], 400.0, Status::Running, "b3");
     let tb = running(&r, "B", &["test", "-p", "b"], 400.0, Status::Running, "b3");
-    r.store.update(&tb, |j| j.expect_s = Some(600.0));
+    r.store.update(&tb, |j| j.expect_s = Some(600.0)).unwrap();
     r.watch_limits(NOW);
     assert!(stop_line(&r, &ta).is_some(), "a's test binaries, by a's own estimate");
     assert_eq!(stop_line(&r, &tb), None, "b's, by b's");
@@ -174,7 +178,7 @@ fn a_job_on_a_binary_is_judged_from_its_own_run() {
     past(&r, &["tool", "x"], 10.0);
     let building = running(&r, "A", &["tool", "x"], 900.0, Status::Building, "b1");
     let t = running(&r, "A", &["tool", "x"], 900.0, Status::Running, "b2");
-    r.store.update(&t, |j| j.running_since = Some(NOW - 50.0));
+    r.store.update(&t, |j| j.running_since = Some(NOW - 50.0)).unwrap();
     r.watch_limits(NOW);
     assert!(job(&r, &t).overdue.is_none(), "50 s of its run; its build is not counted");
     assert!(job(&r, &building).overdue.is_none(), "its binary's build is the build's");

@@ -122,7 +122,7 @@ fn without_cargo_an_unready_claim_holds_scripts_that_read_it() {
     let mut c = agentq::claims::Claims::default();
     c.claim("B", &["web/login.js".into()], now());
     c.set_ready("B", &[], false);
-    c.save(&r.store);
+    c.save(&r.store).unwrap();
     let lint = submit(&r, "A", &["lint"], None);
     let e2e = submit(&r, "A", &["e2e"], None);
     let mine = submit(&r, "B", &["lint"], None);
@@ -134,7 +134,7 @@ fn without_cargo_an_unready_claim_holds_scripts_that_read_it() {
         assert!(j.waiting.as_deref().unwrap_or_default().contains("B (web/login.js unready)"), "{:?}", j.waiting);
     }
     c.set_ready("B", &[], true);
-    c.save(&r.store);
+    c.save(&r.store).unwrap();
     drain(&r);
     assert_eq!(job(&r, &e2e).status, Status::Passed);
 }
@@ -154,11 +154,11 @@ fn a_custom_kind_runs_through_its_handler_and_waits_under_a_hold() {
     r.exts = vec![Box::new(Echo(seen.clone()))];
     r.rules.hold.lanes = vec!["slow".into()];
     let t = submit(&r, "A", &["ask", "hello", "world"], None);
-    r.store.set_hold(Some(&agentq::store::Hold { reason: "quiet".into(), by: "owner".into(), since: now() }));
+    r.store.set_hold(Some(&agentq::store::Hold { reason: "quiet".into(), by: "owner".into(), since: now() })).unwrap();
     drain(&r);
     let j = job(&r, &t);
     assert_eq!(j.waiting.as_deref(), Some("held: quiet (the echo waits for the owner)"));
-    r.store.set_hold(None);
+    r.store.set_hold(None).unwrap();
     drain(&r);
     assert_eq!(*seen.lock().unwrap(), ["hello world"]);
     assert!(job(&r, &t).notes.iter().any(|n| n == "echo: hello world"));

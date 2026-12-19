@@ -2,7 +2,9 @@
 
 `agentq.toml` is found in the current folder or a parent (or `--config PATH`,
 `AGENTQ_CONFIG`); paths in it are from its folder, the project root. Every
-section but `kinds` is optional. Unknown keys are errors. With no file found,
+section but `kinds` is optional. Unknown keys are errors, and every error
+names the file, the line and the key, then quotes the line
+(`agentq.toml:7: kinds.test.estimate: unknown field ...`). With no file found,
 the built-in defaults hold: the sections below at their defaults and one kind,
 `[kinds.run]`, `mode = "script"`, `command = ["{args}"]`.
 

@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use crate::job::Job;
-use crate::store::read_json;
+use crate::store::load_state;
 
 #[derive(Debug, Default)]
 pub struct Kept(Mutex<State>);
@@ -29,7 +29,8 @@ struct State {
 impl Kept {
     /// Every job in `dir`, read again only where it changed.
     pub fn jobs(&self, dir: &Path) -> Vec<Job> {
-        let mut s = self.0.lock().expect("kept jobs lock");
+        // Poisoned only by a panic in another thread while it read the jobs.
+        let mut s = self.0.lock().expect("the kept jobs' lock is not poisoned");
         // Its time before the listing: a write during it moves the time on.
         let folder = fs::metadata(dir).and_then(|m| m.modified()).ok();
         if folder.is_none() || folder != s.folder {
@@ -40,7 +41,8 @@ impl Kept {
                 let (at, len, path) = (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path());
                 let job = match s.files.remove(&path) {
                     Some((t, l, job)) if t == at && l == len => job,
-                    _ => read_json(&path),
+                    // A file that cannot be read is left out, warned of once.
+                    _ => load_state::<Option<Job>>(&path, "the job"),
                 };
                 files.insert(path, (at, len, job));
             }

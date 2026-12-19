@@ -163,7 +163,7 @@ pub fn assess(
         out.push(Block { path: f.clone(), owner: claims.owner(f).map(String::from), why });
     }
     cache.0.retain(|k, _| files.contains(k));
-    let _ = write_json(&cache_path, &cache);
+    crate::store::warned(write_json(&cache_path, &cache));
     out
 }
 
@@ -172,7 +172,7 @@ pub fn assess(
 pub fn notify(store: &Store, blocks: &[Block]) {
     let seen_path = store.path("notified.json");
     let seen: Vec<Block> = read_json(&seen_path).unwrap_or_default();
-    let _ = fs::create_dir_all(store.path("notices"));
+    crate::store::notices_dir(store);
     for b in blocks.iter().filter(|b| {
         b.why.starts_with("does not parse") || b.why.starts_with("brackets") || b.why.starts_with("cargo check")
     }) {
@@ -182,7 +182,7 @@ pub fn notify(store: &Store, blocks: &[Block]) {
         let who = b.owner.clone().unwrap_or_else(|| "unclaimed".into());
         crate::store::append(&store.path(&format!("notices/{who}")), &format!("{}: {}\n", b.path, b.why));
     }
-    let _ = write_json(&seen_path, &blocks.to_vec());
+    crate::store::warned(write_json(&seen_path, &blocks.to_vec()));
 }
 
 /// The agent's notices, cleared as read.

@@ -51,7 +51,11 @@ pub fn run(r: &Runner, b: &CargoBatch) {
         stop_when: b.tickets.iter().map(|t| r.stop_file(t)).collect(),
     };
     let who: Vec<String> = jobs.iter().map(|j| format!("{} {}", j.ticket, j.agent)).collect();
-    let _ = fs::write(&build_log, format!("== batch {}: {} (for {})\n", b.id, spec.line(), who.join(", ")));
+    crate::store::or_warn(
+        fs::write(&build_log, format!("== batch {}: {} (for {})\n", b.id, spec.line(), who.join(", "))),
+        "write the log",
+        &build_log,
+    );
     let known = if b.exact && b.sub == "build" { known_binaries(r, b.packages, b.shape) } else { Vec::new() };
     let pre = crate::runner::build::snapshots(r, &r.graph(), &known);
     let exit = r.exec.run(&spec);
@@ -64,7 +68,7 @@ pub fn run(r: &Runner, b: &CargoBatch) {
     let mut build_text = fs::read_to_string(&build_log).unwrap_or_default();
     if b.exact {
         build_text.push_str(&out.diagnostics_section());
-        let _ = fs::write(&build_log, &build_text);
+        crate::store::or_warn(fs::write(&build_log, &build_text), "write the log", &build_log);
     }
     build_text.push_str(&format!("== build exit: {exit}\n"));
     let shared = Shared { b, exit: &exit, out: &out, graph: &graph, build_text: &build_text, who: &who };
@@ -124,7 +128,11 @@ fn settle(r: &Runner, sh: &Shared, job: &Job, claims: &Claims) -> Option<Vec<Str
     let merged = (!others.is_empty()).then(|| format!("merged with {} in batch {}", others.join(", "), b.id));
     let mut own: Vec<String> = b.notes.iter().cloned().chain(merged).collect();
     let log = r.store.results(&job.ticket).join("log");
-    let _ = fs::write(&log, format!("== {} {}: {}\n{}", job.ticket, job.agent, job.line(), sh.build_text));
+    crate::store::or_warn(
+        fs::write(&log, format!("== {} {}: {}\n{}", job.ticket, job.agent, job.line(), sh.build_text)),
+        "write the log",
+        &log,
+    );
     if job.cancel || *exit == Exit::Cancelled {
         r.finish(&job.ticket, &Exit::Cancelled, own);
         return None;
@@ -148,7 +156,7 @@ fn settle(r: &Runner, sh: &Shared, job: &Job, claims: &Claims) -> Option<Vec<Str
     }
     let built = exit.passed() || (b.sub != "test" && sh.out.built_all(&req.packages));
     if !built && !job.solo && b.tickets.len() > 1 {
-        r.store.update(&job.ticket, |j| {
+        r.update(&job.ticket, |j| {
             j.status = Status::Queued;
             j.solo = true;
             j.notes.push(format!("batch {}'s build failed outside your crates: queued again to build alone", b.id));
@@ -205,7 +213,7 @@ fn described(errors: &[Diag], claims: &Claims) -> Vec<String> {
 /// Each of the requester's test binaries, then its doctests where cargo
 /// would run them; the first failure is the exit, and every one runs.
 fn run_tests(r: &Runner, ticket: &str, req: &cargo_args::CargoRequest, out: &Output, notes: &mut Vec<String>) -> Exit {
-    r.store.update(ticket, |j| j.status = Status::Running);
+    r.update(ticket, |j| j.status = Status::Running);
     let graph = r.graph();
     let log = r.store.results(ticket).join("log");
     let kind_timeout = r.store.job(ticket).and_then(|j| r.rules.kinds.get(&j.kind).map(|k| k.timeout_s())).unwrap_or(0);

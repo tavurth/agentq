@@ -22,10 +22,10 @@ pub fn decide(
     }
     let t = now();
     let req = {
-        let _g = gate.store.lock();
-        let mut all = Requests::load(gate.store);
+        let _g = gate.store.lock()?;
+        let mut all = Requests::load_to_change(gate.store)?;
         all.tidy(t);
-        all.save(gate.store);
+        all.save(gate.store)?;
         all.requests.iter().find(|r| r.id == id).cloned().ok_or_else(|| format!("no request {id}"))?
     };
     if req.state != State::Pending {
@@ -36,14 +36,14 @@ pub fn decide(
     let ask = Ask { action: String::new(), agent: None, facts, words: req.words.clone(), replay: Vec::new() };
     gate.owner(&gate.prompt(&ask))?;
     {
-        let _g = gate.store.lock();
-        let mut all = Requests::load(gate.store);
+        let _g = gate.store.lock()?;
+        let mut all = Requests::load_to_change(gate.store)?;
         let Some(r) = all.get_mut(id).filter(|r| r.state == State::Pending) else {
             return Err(format!("request {id} is no longer pending"));
         };
         r.state = if approve { State::Approved } else { State::Refused };
         r.decided = Some(now());
-        all.save(gate.store);
+        all.save(gate.store)?;
     }
     let outcome = match approve {
         true => replay(&req),
@@ -55,13 +55,15 @@ pub fn decide(
         Ok(s) => s.clone(),
         Err(e) => format!("approved, but it failed: {e}"),
     };
-    Requests::update(gate.store, id, |r| r.outcome = Some(said.clone()));
+    // The decision is made and acted on: an outcome that cannot be kept is
+    // warned of, not made the command's failure.
+    crate::store::warned(Requests::update(gate.store, id, |r| r.outcome = Some(said.clone())));
     notify(gate.store, &req.agent, &format!("your request {id} ({}) was {verb}d: {said}", req.facts));
     outcome.map(|s| format!("request {id} {verb}d: {s}"))
 }
 
 pub(super) fn notify(store: &Store, agent: &str, line: &str) {
-    let _ = std::fs::create_dir_all(store.path("notices"));
+    crate::store::notices_dir(store);
     crate::store::append(&store.path(&format!("notices/{agent}.owner")), &format!("{line}\n"));
 }
 

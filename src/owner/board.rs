@@ -17,7 +17,7 @@ pub fn set_dialog(store: &Store, state: Option<&str>) {
     match state {
         Some(s) => {
             if std::fs::read_to_string(&path).ok().as_deref() != Some(s) {
-                let _ = crate::store::write_atomic(&path, s.as_bytes());
+                crate::store::warned(crate::store::write_atomic(&path, s.as_bytes()));
             }
         }
         None => {

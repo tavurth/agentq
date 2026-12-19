@@ -90,7 +90,11 @@ pub fn check(
         cancel_when: Vec::new(),
         stop_when: Vec::new(),
     };
-    let _ = fs::write(&spec.log, format!("== readiness check before batch {batch}: {}\n", spec.line()));
+    crate::store::or_warn(
+        fs::write(&spec.log, format!("== readiness check before batch {batch}: {}\n", spec.line())),
+        "write the log",
+        &spec.log,
+    );
     let exit = r.exec.run(&spec);
     let out = cargo_json::parse(&fs::read_to_string(dir.join("ready_check.json")).unwrap_or_default(), &r.root, &graph);
     crate::store::append(&spec.log, &format!("{}== exit: {exit}\n", out.diagnostics_section()));
@@ -104,6 +108,6 @@ pub fn check(
             why: format!("cargo check: {} at line {}", d.message, d.line),
         })
         .collect();
-    let _ = write_json(&r.store.path("check_state.json"), &CheckState { key, blocks: blocks.clone() });
+    crate::store::warned(write_json(&r.store.path("check_state.json"), &CheckState { key, blocks: blocks.clone() }));
     blocks
 }

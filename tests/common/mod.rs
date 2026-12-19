@@ -103,11 +103,11 @@ pub fn runner(s: &Scratch, rules: Rules, behaviour: Behaviour) -> (Runner, Arc<M
 
 /// Queues a request as `agentq submit` would.
 pub fn submit(r: &Runner, agent: &str, line: &[&str], needs: Option<&str>) -> String {
-    let g = r.store.lock();
-    let t = r.store.next_ticket(&g);
+    let g = r.store.lock().unwrap();
+    let t = r.store.next_ticket(&g).unwrap();
     let args: Vec<String> = line[1..].iter().map(|s| s.to_string()).collect();
     let job = agentq::cli::request(&r.rules, agent, line[0], args, needs.map(String::from), &t, now()).unwrap();
-    r.store.write_job(&job);
+    r.store.write_job(&job).unwrap();
     t
 }
 

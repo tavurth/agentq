@@ -186,7 +186,7 @@ pub fn tell(store: &crate::store::Store, who: &str, line: &str) {
     if who.is_empty() {
         return;
     }
-    let _ = std::fs::create_dir_all(store.path("notices"));
+    crate::store::notices_dir(store);
     crate::store::append(&store.path(&format!("notices/{who}.limits")), &format!("{line}\n"));
 }
 

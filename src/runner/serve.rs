@@ -2,7 +2,7 @@
 //! logs pruned, stale claims released, and `serve`, which runs a thread a
 //! lane slot until idle or until its own binary is rebuilt.
 
-use std::fs::OpenOptions;
+use std::fs::{OpenOptions, TryLockError};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -11,12 +11,13 @@ use crate::job::Status;
 use crate::names::cmd;
 use crate::owner::Asked;
 use crate::runner::Runner;
-use crate::store::{now, write_atomic, Store};
+use crate::store::{describe, now, warn_once, warned, write_atomic, Store};
 
 impl Runner {
-    /// Jobs a dead runner left started: queued again, or failed past the limit.
-    pub fn recover(&self) {
-        let _g = self.store.lock();
+    /// Jobs a dead runner left started: queued again, or failed past the
+    /// limit. A state lock it cannot take is an error: the runner does not start.
+    pub fn recover(&self) -> Result<(), String> {
+        let _g = self.store.lock()?;
         for mut j in self.store.jobs().into_iter().filter(|j| j.status.active()) {
             if j.attempts + 1 < self.rules.runner.max_attempts {
                 j.attempts += 1;
@@ -26,8 +27,9 @@ impl Runner {
                 j.notes.push("the runner stopped while this ran, too many times".into());
                 j.finish(&Exit::NotRun("the runner stopped under it".into()), now());
             }
-            self.store.write_job(&j);
+            self.write_job(&j);
         }
+        Ok(())
     }
 
     /// Logs of jobs finished longer ago than the rules keep them; PNGs stay.
@@ -42,7 +44,7 @@ impl Runner {
             if let Some(b) = &j.batch {
                 let _ = std::fs::remove_dir_all(self.store.root.join("batches").join(b));
             }
-            self.store.update(&j.ticket, |j| {
+            self.update(&j.ticket, |j| {
                 j.log = None;
                 j.notes.push("log pruned (older than the rules keep)".into());
             });
@@ -51,8 +53,9 @@ impl Runner {
 
     /// Releases claims left behind (`stale`), each said in the runner's log.
     pub fn sweep_claims(&self) {
-        for r in crate::claims::stale::sweep(&self.store, &self.root, &self.rules.claims, now()) {
-            eprintln!("{} run: {}", cmd(), r.line());
+        match crate::claims::stale::sweep(&self.store, &self.root, &self.rules.claims, now()) {
+            Ok(released) => released.iter().for_each(|r| eprintln!("{} run: {}", cmd(), r.line())),
+            Err(e) => warn_once(&format!("run: no stale claims are released until it can: {e}")),
         }
     }
 
@@ -95,17 +98,21 @@ impl Runner {
     }
 
     /// Runs until idle for the rules' time, or until its own binary is
-    /// rebuilt and nothing is running (then a new runner takes over).
-    pub fn serve(&self) -> Served {
-        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(self.store.path("runner.lock"));
-        let Ok(lock) = lock else { return Served::Busy };
-        if lock.try_lock().is_err() {
-            return Served::Busy;
+    /// rebuilt and nothing is running (then a new runner takes over). The
+    /// runner's lock or the state lock failing at the start is an error.
+    pub fn serve(&self) -> Result<Served, String> {
+        let path = self.store.path("runner.lock");
+        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(&path);
+        let lock = lock.map_err(|e| describe("open the runner's lock", &path, &e))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(Served::Busy),
+            Err(TryLockError::Error(e)) => return Err(describe("take the runner's lock", &path, &e)),
         }
         let exe_at = own_exe_mtime();
         let mut replaced = false;
-        let _ = write_atomic(&self.store.path("runner.pid"), std::process::id().to_string().as_bytes());
-        self.recover();
+        warned(write_atomic(&self.store.path("runner.pid"), std::process::id().to_string().as_bytes()));
+        self.recover()?;
         self.prune();
         self.sweep_claims();
         let poll = Duration::from_millis(self.rules.runner.poll_ms);
@@ -153,11 +160,7 @@ impl Runner {
         });
         crate::owner::set_dialog(&self.store, None);
         let _ = std::fs::remove_file(self.store.path("runner.pid"));
-        if replaced {
-            Served::Replaced
-        } else {
-            Served::Idle
-        }
+        Ok(if replaced { Served::Replaced } else { Served::Idle })
     }
 }
 
@@ -174,9 +177,12 @@ fn own_exe_mtime() -> Option<std::time::SystemTime> {
     std::env::current_exe().ok().and_then(|e| std::fs::metadata(e).ok()).and_then(|m| m.modified().ok())
 }
 
-/// The runner's pid, when one holds the lock.
+/// The runner's pid, when one holds the lock. Another account's lock that
+/// this one cannot write is opened to read, which locks as well.
 pub fn running(store: &Store) -> Option<i32> {
-    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(store.path("runner.lock")).ok()?;
+    let path = store.path("runner.lock");
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(&path);
+    let lock = lock.or_else(|_| std::fs::File::open(&path)).ok()?;
     if lock.try_lock().is_ok() {
         return None;
     }

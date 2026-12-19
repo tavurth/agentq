@@ -26,7 +26,7 @@ pub fn in_slots<T: Send>(items: Vec<T>, n: usize, f: impl Fn(T) + Sync) {
         return;
     }
     let work = Mutex::new(items.into_iter());
-    let next = || work.lock().expect("slots lock").next();
+    let next = || work.lock().expect("the slots' work lock is not poisoned (a slot panicked holding it)").next();
     std::thread::scope(|s| {
         for _ in 0..n {
             s.spawn(|| {

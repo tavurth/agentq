@@ -369,6 +369,25 @@ Everything lives in the state folder: `jobs/T.json` (one a ticket),
 fingerprints), `durations.jsonl` (timings), `notices/`, `runner.lock` and
 `runner.pid`. Any script can read them; change them only through agentq.
 
+### When a file fails
+
+A command that cannot open, read or write one of these files stops with one
+message and exit code 2, never a panic: what it was doing, the path, the
+system's error, and the fix. A refused permission says which account runs
+agentq, who owns the file and its folder and with what modes, and the
+`chmod` to run (`chmod -R g+w` on the state folder for a queue shared
+between accounts, with `umask 002` in each so later files stay shared); a
+full disk, a read-only disk, a missing folder and a file where a folder
+should be each say so. A state file that cannot be read is never written
+over: the change fails and names it, while the board and other readers
+warn once and show it empty. Writes that lose nothing the queue needs (a
+log's header, a cache, a notice) warn once on stderr and carry on.
+
+The runner, which lives long, does the same in `runner.log`: a job's file it
+cannot write is said once with its ticket and path, and the runner carries
+on; while the state lock cannot be taken no job starts, and work resumes by
+itself once it can. Only a lock that fails as the runner starts stops it.
+
 ## Building
 
 ```sh

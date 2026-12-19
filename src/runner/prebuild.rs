@@ -155,7 +155,7 @@ fn block(r: &Runner, job: &Job, errors: &[&Diag], claims: &Claims) {
     };
     let waiting = blocked.waiting_line(t);
     let note = format!("its build failed only in other agents' files: queued again, {}", waiting);
-    r.store.update(&job.ticket, |j| {
+    r.update(&job.ticket, |j| {
         j.requeue();
         if j.notes.last() != Some(&note) {
             j.notes.push(note.clone());
@@ -205,7 +205,7 @@ impl Runner {
                 for who in owners.into_iter().chain([lim.tell.as_str()]) {
                     limits::tell(&self.store, who, &line);
                 }
-                self.store.update(&j.ticket, |j| {
+                self.update(&j.ticket, |j| {
                     if let Some(b) = j.blocked.as_mut() {
                         b.told = true;
                     }
@@ -228,7 +228,7 @@ impl Runner {
         limits::tell(&self.store, &j.agent, &line);
         limits::tell(&self.store, &self.rules.limits_for(&j.kind).tell, &line);
         let t = now();
-        self.store.update(&j.ticket, |j| {
+        self.update(&j.ticket, |j| {
             if j.status == Status::Queued {
                 j.notes.extend(notes);
                 j.finish(&Exit::NotRun(why.clone()), t);

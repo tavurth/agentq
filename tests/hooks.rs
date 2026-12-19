@@ -100,7 +100,7 @@ fn a_kind_with_hold_unless_waits_under_any_hold_without_its_flag() {
     let s = scratch("hooks_hold");
     built(&s, "target/debug/asker");
     let (r, _) = runner(&s, rules(), Box::new(|_| Exit::Code(0)));
-    r.store.set_hold(Some(&Hold { reason: "measuring".into(), by: "owner".into(), since: now() }));
+    r.store.set_hold(Some(&Hold { reason: "measuring".into(), by: "owner".into(), since: now() })).unwrap();
     let shared = submit(&r, "ADA", &["ask", "whoami"], None);
     let own = submit(&r, "ADA", &["ask", "--data", "/tmp/w", "whoami"], None);
     drain(&r);

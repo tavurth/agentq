@@ -20,15 +20,15 @@ fn a_job_file_round_trips_and_tickets_count_up() {
     let s = scratch("roundtrip");
     let store = Store::open(&s.root.join("target/queue")).unwrap();
     let (t1, t2) = {
-        let g = store.lock();
-        (store.next_ticket(&g), store.next_ticket(&g))
+        let g = store.lock().unwrap();
+        (store.next_ticket(&g).unwrap(), store.next_ticket(&g).unwrap())
     };
     assert_eq!((t1.as_str(), t2.as_str()), ("t1", "t2"));
     let mut j = Job::new(&t2, "FAY", "test", words("-p planner -- density"), None, 12.5);
     j.notes.push("a note".into());
-    store.write_job(&j);
+    store.write_job(&j).unwrap();
     assert_eq!(store.job("t2"), Some(j.clone()));
-    store.write_job(&Job::new(&t1, "DEV", "check", words("-p server"), None, 10.0));
+    store.write_job(&Job::new(&t1, "DEV", "check", words("-p server"), None, 10.0)).unwrap();
     assert_eq!(store.jobs().iter().map(|j| j.ticket.as_str()).collect::<Vec<_>>(), ["t1", "t2"]);
     assert!(!s.root.join("target/queue/jobs").read_dir().unwrap().any(|e| e
         .unwrap()
@@ -36,8 +36,8 @@ fn a_job_file_round_trips_and_tickets_count_up() {
         .to_string_lossy()
         .contains(".tmp")));
     let t = Timing { kind: "test".into(), key: "planner".into(), secs: 3.0, passed: true, at: 1.0 };
-    store.add_timing(&t);
-    store.add_timing(&t);
+    store.add_timing(&t).unwrap();
+    store.add_timing(&t).unwrap();
     assert_eq!(store.timings(), vec![t.clone(), t]);
 }
 
@@ -47,10 +47,10 @@ fn the_hold_round_trips_and_lifts_after_its_max() {
     let store = Store::open(&s.root.join("target/queue")).unwrap();
     assert_eq!(store.hold(0, now()), None);
     let h = Hold { reason: "perf testing".into(), by: "owner".into(), since: 100.0 };
-    store.set_hold(Some(&h));
+    store.set_hold(Some(&h)).unwrap();
     assert_eq!(store.hold(0, 10_000.0), Some(h.clone()));
     assert_eq!(store.hold(60, 10_000.0), None, "max_s 60 has passed");
-    store.set_hold(None);
+    store.set_hold(None).unwrap();
     assert_eq!(store.hold(0, 200.0), None);
 }
 
@@ -111,7 +111,7 @@ fn requests_of_one_shape_merge_and_others_wait_their_turn() {
         other => panic!("{other:?}"),
     }
     for t in ["t1", "t2"] {
-        r.store.update(t, |j| j.status = Status::Passed);
+        r.store.update(t, |j| j.status = Status::Passed).unwrap();
     }
     match ctx_plan(&r, "build", None).action {
         Some(Action::Cargo { tickets, shape, .. }) => {
@@ -119,7 +119,7 @@ fn requests_of_one_shape_merge_and_others_wait_their_turn() {
         }
         other => panic!("{other:?}"),
     }
-    r.store.update("t3", |j| j.status = Status::Passed);
+    r.store.update("t3", |j| j.status = Status::Passed).unwrap();
     match ctx_plan(&r, "build", None).action {
         Some(Action::Cargo { tickets, exact, notes, .. }) => {
             assert_eq!(tickets, [t4]);
@@ -154,13 +154,13 @@ fn a_hold_stops_the_build_and_gpu_lanes_but_not_the_light_one() {
     assert_eq!(p.action, None);
     assert_eq!(p.waiting, vec![(t1.clone(), "held: perf testing".to_string())]);
     assert!(matches!(ctx_plan(&r, "light", Some("perf testing")).action, Some(Action::Run { .. })));
-    r.store.set_hold(Some(&Hold { reason: "perf".into(), by: "owner".into(), since: now() }));
+    r.store.set_hold(Some(&Hold { reason: "perf".into(), by: "owner".into(), since: now() })).unwrap();
     drain(&r);
     assert_eq!(job(&r, &t1).status, Status::Queued, "held");
     assert_eq!(job(&r, &t1).waiting.as_deref(), Some("held: perf"));
     assert_eq!(job(&r, &t2).status, Status::Passed, "light lane ran");
     assert_eq!(calls.lock().unwrap().len(), 1);
-    r.store.set_hold(None);
+    r.store.set_hold(None).unwrap();
     drain(&r);
     assert_eq!(job(&r, &t1).status, Status::Passed);
 }
@@ -225,13 +225,13 @@ fn the_kept_jobs_follow_every_write_to_the_folder() {
     let (one, other) = (Store::open(&s.root.join("target/queue")).unwrap(), Store::at(&s.root.join("target/queue")));
     let ticket =
         |store: &Store| -> Vec<(String, Status)> { store.jobs().into_iter().map(|j| (j.ticket, j.status)).collect() };
-    one.write_job(&Job::new("t1", "A", "test", words("-p server"), None, 1.0));
+    one.write_job(&Job::new("t1", "A", "test", words("-p server"), None, 1.0)).unwrap();
     assert_eq!(ticket(&one), [("t1".to_string(), Status::Queued)]);
     let mut j = Job::new("t2", "B", "test", words("-p edits"), None, 2.0);
-    other.write_job(&j);
+    other.write_job(&j).unwrap();
     assert_eq!(ticket(&one).len(), 2, "another store's new job");
     j.status = Status::Running;
-    other.write_job(&j);
+    other.write_job(&j).unwrap();
     assert_eq!(ticket(&one)[1].1, Status::Running, "another store's change to a kept job");
     std::fs::remove_file(s.root.join("target/queue/jobs/t1.json")).unwrap();
     assert_eq!(ticket(&one), [("t2".to_string(), Status::Running)], "a removed job");

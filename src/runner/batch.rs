@@ -126,7 +126,11 @@ pub fn run(r: &Runner, batch: &str, tickets: &[String], notes: &[String]) {
         stop_when: members.iter().map(|j| r.stop_file(&j.ticket)).collect(),
     };
     let who: Vec<String> = members.iter().map(|j| format!("{} {}", j.ticket, j.agent)).collect();
-    let _ = fs::write(&log, format!("== batch {batch}: {} (asks for {})\n", spec.line(), who.join(", ")));
+    crate::store::or_warn(
+        fs::write(&log, format!("== batch {batch}: {} (asks for {})\n", spec.line(), who.join(", "))),
+        "write the log",
+        &log,
+    );
     let exit = r.exec.run(&spec);
     let text = fs::read_to_string(&log).unwrap_or_default();
     append(&log, &format!("== process exit: {exit}\n"));
@@ -144,7 +148,7 @@ pub fn run(r: &Runner, batch: &str, tickets: &[String], notes: &[String]) {
         let cancelled = r.store.job(&job.ticket).is_some_and(|j| j.cancel) || exit == Exit::Cancelled;
         let stopped = matches!(exit, Exit::Stopped(_));
         if !section.started && !cancelled && !stopped {
-            r.store.update(&job.ticket, |j| {
+            r.update(&job.ticket, |j| {
                 j.requeue();
                 j.solo = true;
                 j.notes
@@ -164,12 +168,13 @@ pub fn run(r: &Runner, batch: &str, tickets: &[String], notes: &[String]) {
             "== {} {}: {line}\n{shared}{own_text}== process exit: {exit}\n== exit: {own_exit}\n",
             job.ticket, job.agent
         );
-        let _ = fs::write(mine.join("log"), body);
+        let log = mine.join("log");
+        crate::store::or_warn(fs::write(&log, body), "write the log", &log);
         let pngs = link_pngs(r, pngs_named(&section.text, &r.root), &mine.join("png"));
         if !own_exit.passed() && r.rules.cargo.is_some() {
             own.extend(attribute::from_log(&section.text, &r.root).iter().map(|d| attribute::describe(d, &claims)));
         }
-        r.store.update(&job.ticket, |j| {
+        r.update(&job.ticket, |j| {
             j.fingerprint = Some(fp.clone());
             j.pngs = pngs.iter().map(|p| p.to_string_lossy().into()).collect();
         });

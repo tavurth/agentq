@@ -7,6 +7,7 @@ pub mod build;
 pub mod cargo;
 pub mod env;
 pub mod job;
+mod keep;
 pub mod prebuild;
 pub mod serve;
 pub mod slots;
@@ -28,9 +29,12 @@ use crate::names::cmd;
 use crate::needs::Needs;
 use crate::plan::{self, Action, Ctx};
 use crate::readiness::Block;
-use crate::store::{now, Store, Timing};
+use crate::store::{now, warn_once, Store, Timing};
 
 pub use serve::{running, Served};
+
+/// The runner's caches are behind locks only a panicking thread poisons.
+const POISONED: &str = "a runner cache's lock is not poisoned (another thread panicked holding it)";
 
 pub type GraphLoader = Box<dyn Fn() -> Result<Graph, String> + Send + Sync>;
 pub type ChangedFiles = Box<dyn Fn() -> Vec<String> + Send + Sync>;
@@ -83,7 +87,7 @@ impl Runner {
     /// The changed files and those not ready (tiers 1, 2 and the standing
     /// tier 4), looked at again after two seconds; owners told of new faults.
     pub fn readiness(&self) -> (Vec<String>, Vec<Block>) {
-        let mut a = self.auto.lock().expect("readiness lock");
+        let mut a = self.auto.lock().expect(POISONED);
         if let Some((_, changed, blocks)) = a.as_ref().filter(|(at, _, _)| now() - at < 2.0) {
             return (changed.clone(), blocks.clone());
         }
@@ -102,7 +106,7 @@ impl Runner {
         if self.rules.cargo.is_none() {
             return Graph::default();
         }
-        let mut g = self.graph.lock().expect("graph lock");
+        let mut g = self.graph.lock().expect(POISONED);
         let fresh = g.as_ref().is_some_and(|(at, _)| now() - at < 10.0);
         if !fresh {
             match (self.load_graph)() {
@@ -207,13 +211,13 @@ impl Runner {
             return false;
         }
         crate::readiness::notify(&self.store, &blocks);
-        *self.auto.lock().expect("readiness lock") = None;
+        *self.auto.lock().expect(POISONED) = None;
         let why: Vec<String> = blocks
             .iter()
             .map(|b| format!("{} ({}: {})", b.owner.as_deref().unwrap_or("unclaimed"), b.path, b.why))
             .collect();
         for tk in tickets {
-            self.store.update(tk, |j| {
+            self.update(tk, |j| {
                 j.requeue();
                 j.waiting = Some(format!("waiting on {}", why.join(", ")));
             });
@@ -227,11 +231,17 @@ impl Runner {
         kind.is_some_and(|k| k.compiles() && !k.prebuilds())
     }
 
-    /// Under the lock: the plan's next action for the lane, its jobs marked started.
+    /// Under the lock: the plan's next action for the lane, its jobs marked
+    /// started. None when the lock cannot be taken or the action's jobs
+    /// cannot be marked (said once): the lane looks again at its next turn.
     fn take(&self, lane: &str) -> Option<(Action, String)> {
         let graph = self.graph();
         let (_, auto) = self.readiness();
-        let g = self.store.lock();
+        let g = self
+            .store
+            .lock()
+            .map_err(|e| warn_once(&format!("run: no job starts until the state lock can be taken: {e}")))
+            .ok()?;
         let t = now();
         let mut jobs = self.store.jobs();
         let decisions = self.decisions(&jobs, &graph);
@@ -239,7 +249,7 @@ impl Runner {
             if let Some(Decision::Fail(why)) = decisions.get(&j.ticket) {
                 j.notes.push(why.clone());
                 j.finish(&Exit::NotRun(why.clone()), t);
-                self.store.write_job(j);
+                self.write_job(j);
             }
         }
         let claims = Claims::load(&self.store);
@@ -248,7 +258,7 @@ impl Runner {
             j.blocked = None;
             j.waiting = None;
             j.notes.push(why);
-            self.store.write_job(j);
+            self.write_job(j);
         }
         let hold = self.store.hold(self.rules.hold.max_s, t).map(|h| h.reason);
         let first = crate::priority::Grants::load(&self.store).first(t);
@@ -274,11 +284,15 @@ impl Runner {
             if j.waiting != w {
                 let mut j = j.clone();
                 j.waiting = w;
-                self.store.write_job(&j);
+                self.write_job(&j);
             }
         }
         let action = p.action?;
-        let batch = self.store.next_batch(&g);
+        let batch = self
+            .store
+            .next_batch(&g)
+            .map_err(|e| warn_once(&format!("run: no job starts until the batch counter can be kept: {e}")))
+            .ok()?;
         let (tickets, status) = match &action {
             Action::Cargo { tickets, .. } | Action::Build { tickets, .. } => (tickets.clone(), Status::Building),
             Action::Run { ticket, .. } => (vec![ticket.clone()], Status::Running),
@@ -294,7 +308,10 @@ impl Runner {
                 j.started.get_or_insert(t);
                 j.batch = Some(batch.clone());
                 j.waiting = None;
-                self.store.write_job(&j);
+                // Not run unless marked: another look would start it again.
+                if !self.write_job(&j) {
+                    return None;
+                }
             }
         }
         Some((action, batch))
@@ -303,7 +320,7 @@ impl Runner {
     /// Ends a job: its exit, its notes, its time kept for estimates.
     pub fn finish(&self, ticket: &str, exit: &Exit, notes: Vec<String>) -> Option<Job> {
         let t = now();
-        let job = self.store.update(ticket, |j| {
+        let job = self.update(ticket, |j| {
             j.notes.extend(notes);
             j.finish(exit, t);
             j.log = Some(self.store.results(ticket).join("log").to_string_lossy().into());
@@ -312,7 +329,10 @@ impl Runner {
         if matches!(job.status, Status::Passed | Status::Failed) && !matches!(exit, Exit::Stopped(_)) {
             let secs = t - job.started.unwrap_or(t);
             let key = crate::estimate::key(&job, &self.rules);
-            self.store.add_timing(&Timing { kind: job.kind.clone(), key, secs, passed: exit.passed(), at: t });
+            let timing = Timing { kind: job.kind.clone(), key, secs, passed: exit.passed(), at: t };
+            if let Err(e) = self.store.add_timing(&timing) {
+                self.said(ticket, &e);
+            }
         }
         Some(job)
     }

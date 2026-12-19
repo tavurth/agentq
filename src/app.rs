@@ -34,12 +34,13 @@ impl Setup {
     /// built-in defaults, rooted at the enclosing git repository or here.
     pub fn discover(args: &mut Vec<String>) -> Result<Setup, String> {
         let given = cli::take_flag(args, "--config").or_else(|| std::env::var("AGENTQ_CONFIG").ok()).map(PathBuf::from);
-        let here = std::env::current_dir().map_err(|e| e.to_string())?;
+        let here = std::env::current_dir().map_err(|e| format!("could not read the current folder: {e}"))?;
         let Some(config) = given.or_else(|| here.ancestors().map(|d| d.join(CONFIG)).find(|p| p.is_file())) else {
             let root = here.ancestors().find(|d| d.join(".git").exists()).unwrap_or(&here).to_path_buf();
             return Ok(Setup { root, config: PathBuf::new(), extensions: Vec::new() });
         };
-        let config = std::fs::canonicalize(&config).map_err(|e| format!("{}: {e}", config.display()))?;
+        let config = std::fs::canonicalize(&config)
+            .map_err(|e| format!("could not find the config {} (--config or AGENTQ_CONFIG): {e}", config.display()))?;
         let root = config.parent().map(Path::to_path_buf).unwrap_or_default();
         Ok(Setup { root, config, extensions: Vec::new() })
     }
@@ -92,13 +93,14 @@ pub fn main_with(setup: Setup) -> ! {
     let defaults = setup.config.as_os_str().is_empty();
     // The runner `submit` starts reads the same config.
     if !defaults {
-        RUNNER_CONFIG.set(setup.config.clone()).expect("one CLI entry per process");
+        // `main_with` never returns, so it is entered once a process.
+        RUNNER_CONFIG.set(setup.config.clone()).expect("main_with runs once a process");
     }
     let loaded = if defaults { Rules::defaults() } else { Rules::load(&setup.config) };
     let rules = match loaded {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("{}: {e}", cmd());
             std::process::exit(2);
         }
     };
@@ -161,7 +163,7 @@ fn serve(setup: Setup, rules: Rules, store: Store, prune: bool) -> Result<(Strin
         runner.prune();
         return Ok(("pruned".into(), 0));
     }
-    let text = match runner.serve() {
+    let text = match runner.serve()? {
         Served::Idle => "runner: idle, exiting".into(),
         Served::Busy => "runner: another runner holds the lock".into(),
         Served::Replaced => {
@@ -228,7 +230,8 @@ pub fn dispatch(
         "log" => {
             let job = store.job(ticket(&args)?).ok_or("no such ticket")?;
             let path = store.results(&job.ticket).join("log");
-            ok(std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?)
+            let doing = format!("read the log of {} at", job.ticket);
+            ok(std::fs::read_to_string(&path).map_err(|e| crate::store::describe(&doing, &path, &e))?)
         }
         "cancel" => ok(cli::cancel(store, ticket(&args)?)?),
         "priority" => {

@@ -55,7 +55,7 @@ impl Runner {
         for j in unit.jobs.iter().filter(|j| j.overdue.is_none()) {
             let line = format!("{}: {} ({})", j.ticket, limits::overdue_line(elapsed, est.secs), est.from);
             let mark = Overdue { since: now, estimate_s: est.secs, from: est.from.clone() };
-            self.store.update(&j.ticket, |j| {
+            self.update(&j.ticket, |j| {
                 j.overdue = Some(mark);
                 j.notes.push(line.clone());
             });
@@ -72,9 +72,12 @@ impl Runner {
             if path.exists() {
                 continue;
             }
-            let _ = crate::store::write_atomic(&path, line.as_bytes());
+            if let Err(e) = crate::store::write_atomic(&path, line.as_bytes()) {
+                self.said(&j.ticket, &format!("it was not stopped: {e}"));
+                continue;
+            }
             let why = format!("{}: {line}; the estimate: {}", j.ticket, est.from);
-            self.store.update(&j.ticket, |j| j.notes.push(why.clone()));
+            self.update(&j.ticket, |j| j.notes.push(why.clone()));
             let whose = format!("{why}; {} {}", j.agent, j.line());
             limits::tell(&self.store, &j.agent, &whose);
             limits::tell(&self.store, tell, &whose);
@@ -113,7 +116,7 @@ fn units<'a>(r: &Runner, jobs: &'a [Job]) -> Vec<Unit<'a>> {
 fn unit_estimate(unit: &Unit, jobs: &[Job], timings: &[Timing], r: &Runner) -> Judged {
     let each: Vec<Judged> = unit.jobs.iter().map(|j| limits::estimate(j, jobs, timings, &r.rules)).collect();
     if each.len() == 1 {
-        return each.into_iter().next().expect("one");
+        return each.into_iter().next().expect("the one estimate just counted");
     }
     let strong = each.iter().all(|e| e.strong);
     let n = each.len();

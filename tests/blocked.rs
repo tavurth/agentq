@@ -21,7 +21,7 @@ use common::*;
 fn claim(r: &Runner, agent: &str, path: &str) {
     let mut c = Claims::load(&r.store);
     c.claim(agent, &[path.to_string()], now());
-    c.save(&r.store);
+    c.save(&r.store).unwrap();
 }
 
 /// A runner whose `cargo test --no-run` fails at crates/a/src/lib.rs:3
@@ -186,7 +186,7 @@ fn an_unready_source_holds_a_script_that_compiles_it() {
     let mut c = Claims::load(&r.store);
     c.claim("DEV", &["crates/a/src/lib.rs".into()], now());
     c.set_ready("DEV", &[], false);
-    c.save(&r.store);
+    c.save(&r.store).unwrap();
     let t = submit(&r, "FAY", &["shaders"], None);
     drain(&r);
     let j = job(&r, &t);

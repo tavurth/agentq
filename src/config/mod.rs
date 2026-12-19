@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 
 pub mod kind;
+mod locate;
 
 pub use kind::{BatchRule, Binary, Kind, Mode};
 
@@ -254,10 +255,12 @@ impl Rules {
         Rules::parse(DEFAULTS, "the built-in defaults")
     }
 
+    /// The rules in `text`; a fault is said as `{origin}:{line}: {key}:
+    /// {what}`, with the line as written.
     pub fn parse(text: &str, origin: &str) -> Result<Rules, String> {
-        let mut rules: Rules = toml::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+        let mut rules: Rules = toml::from_str(text).map_err(|e| locate::toml_error(origin, text, &e))?;
         rules.fill();
-        rules.validate().map_err(|e| format!("{origin}: {e}"))?;
+        rules.validate().map_err(|e| locate::check_error(origin, text, &e))?;
         if let Some(c) = &rules.cargo {
             let _ = TARGET.set(c.target_dir.clone());
         }
@@ -265,7 +268,7 @@ impl Rules {
     }
 
     pub fn load(path: &Path) -> Result<Rules, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = std::fs::read_to_string(path).map_err(|e| crate::store::describe("read the config", path, &e))?;
         Rules::parse(&text, &path.display().to_string())
     }
 

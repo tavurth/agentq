@@ -45,9 +45,9 @@ fn a_running_timed_job_leaves_one_slot() {
     let t = submit(&r, "A", &["app", "--workdir", "target/agents/A/run", "--timed"], None);
     let untimed = submit(&r, "B", &["app", "--workdir", "target/agents/B/run"], None);
     assert_eq!(allowed(&r.rules, &r.store.jobs()), 3, "queued timed jobs do not count");
-    r.store.update(&untimed, |j| j.status = Status::Running);
+    r.store.update(&untimed, |j| j.status = Status::Running).unwrap();
     assert_eq!(allowed(&r.rules, &r.store.jobs()), 3);
-    r.store.update(&t, |j| j.status = Status::Running);
+    r.store.update(&t, |j| j.status = Status::Running).unwrap();
     assert_eq!(allowed(&r.rules, &r.store.jobs()), 1);
 }
 

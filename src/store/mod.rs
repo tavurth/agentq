@@ -2,18 +2,18 @@
 //! the claims, the binaries' fingerprints and the timings. Every write is a
 //! rename of a whole file; every change of state is made under one lock.
 
+mod fault;
 mod jobs;
-mod lock_error;
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::job::Job;
-use lock_error::lock_error;
+pub use fault::{describe, or_warn, warn_once, warned};
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -47,29 +47,75 @@ pub fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+/// A JSON file as its type; none when absent, unreadable or not that type
+/// (a cache, a file only looked at). State that is changed is read with
+/// [`read_state`], which says why it could not be read.
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let text = fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }
 
+/// A state file (`what`: "the claims") read to be changed: its default when
+/// absent; unreadable or not the JSON agentq writes, an error naming the
+/// file, so a change never writes over state it could not read.
+pub fn read_state<T: DeserializeOwned + Default>(path: &Path, what: &str) -> Result<T, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(describe(&format!("read {what} from"), path, &e)),
+    };
+    serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "could not read {what} from {}: it is not the JSON agentq writes ({e}).\
+             \n  agentq writes it whole and renames it into place, so something else changed it: \
+             restore it, or move it aside to start {what} afresh.",
+            path.display()
+        )
+    })
+}
+
+/// A state file read to be shown: as [`read_state`], a failure warned once
+/// and the default shown.
+pub fn load_state<T: DeserializeOwned + Default>(path: &Path, what: &str) -> T {
+    read_state(path, what).unwrap_or_else(|e| {
+        warn_once(&e);
+        T::default()
+    })
+}
+
 /// Written whole beside, then renamed over: a reader sees the old or the new.
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    write_atomic(path, text.as_bytes())
+    save_json(path, value, "write")
+}
+
+/// As [`write_json`], a failure said as `could not {doing} {path}` with
+/// its cause and fix ([`describe`]): `doing` is "save the claims to".
+pub fn save_json<T: Serialize>(path: &Path, value: &T, doing: &str) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| format!("could not {doing} {}: {e}", path.display()))?;
+    write_bytes(path, text.as_bytes(), doing)
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_bytes(path, bytes, "write")
+}
+
+fn write_bytes(path: &Path, bytes: &[u8], doing: &str) -> Result<(), String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
-    fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    written.map_err(|e| {
+        // A half-written copy (a full disk) is not left behind.
+        let _ = fs::remove_file(&tmp);
+        describe(doing, path, &e)
+    })
 }
 
-/// A file's text, removed as it is read: notices are told once.
+/// A file's text, removed as it is read: notices are told once. A file
+/// that cannot be removed is warned of, as it will be told again.
 pub fn take_file(path: &Path) -> String {
-    let text = fs::read_to_string(path).unwrap_or_default();
-    let _ = fs::remove_file(path);
+    let Ok(text) = fs::read_to_string(path) else { return String::new() };
+    or_warn(fs::remove_file(path), "clear the notices already told in", path);
     text
 }
 
@@ -78,17 +124,26 @@ pub fn mtime(meta: &fs::Metadata) -> f64 {
     meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64())
 }
 
-/// Appended to the file, made if absent; a failure is ignored, as for a log line.
+/// Appended to the file, made if absent; a failure is warned once, with
+/// the path, and does not stop the command.
 pub fn append(path: &Path, text: &str) {
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = f.write_all(text.as_bytes());
-    }
+    let r = OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(text.as_bytes()));
+    or_warn(r, "append to", path);
+}
+
+/// The folder of agents' notices, made if absent (a failure warned once).
+pub fn notices_dir(store: &Store) -> PathBuf {
+    let d = store.path("notices");
+    or_warn(fs::create_dir_all(&d), "make the notices folder", &d);
+    d
 }
 
 impl Store {
+    /// The store in `root`, its folders made.
     pub fn open(root: &Path) -> Result<Store, String> {
         for d in ["jobs", "results", "batches"] {
-            fs::create_dir_all(root.join(d)).map_err(|e| format!("{}: {e}", root.join(d).display()))?;
+            let dir = root.join(d);
+            fs::create_dir_all(&dir).map_err(|e| describe("make the state folder", &dir, &e))?;
         }
         Ok(Store::at(root))
     }
@@ -99,34 +154,49 @@ impl Store {
     }
 
     /// The state lock (blocking): every read-change-write of state takes it.
-    /// A lock that cannot be opened or taken ends the command with a message
-    /// naming the file, who runs agentq, who owns the file, and the fix.
-    pub fn lock(&self) -> Guard {
+    /// A lock that cannot be opened or taken is an error naming the file,
+    /// who runs agentq, who owns the file, and the fix ([`describe`]).
+    pub fn lock(&self) -> Result<Guard, String> {
         let path = self.root.join("state.lock");
         let f = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(&path)
-            .unwrap_or_else(|e| panic!("{}", lock_error(&path, "open", &e)));
-        f.lock().unwrap_or_else(|e| panic!("{}", lock_error(&path, "take", &e)));
-        Guard(f)
+            .map_err(|e| describe("open the queue's state lock", &path, &e))?;
+        f.lock().map_err(|e| describe("take the queue's state lock", &path, &e))?;
+        Ok(Guard(f))
     }
 
-    pub fn next_ticket(&self, g: &Guard) -> String {
+    pub fn next_ticket(&self, g: &Guard) -> Result<String, String> {
         self.next_number(g, "next_ticket", "t")
     }
 
     /// Batches are counted apart from tickets: `b1`, `b2`, ...
-    pub fn next_batch(&self, g: &Guard) -> String {
+    pub fn next_batch(&self, g: &Guard) -> Result<String, String> {
         self.next_number(g, "next_batch", "b")
     }
 
-    fn next_number(&self, _g: &Guard, file: &str, prefix: &str) -> String {
+    /// The next number of the counter in `file`, counted on. A counter that
+    /// cannot be read is an error, never counted again from 1 over older
+    /// jobs' files.
+    fn next_number(&self, _g: &Guard, file: &str, prefix: &str) -> Result<String, String> {
         let path = self.root.join(file);
-        let n: u64 = fs::read_to_string(&path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(1);
-        write_atomic(&path, (n + 1).to_string().as_bytes()).unwrap_or_else(|e| panic!("{file} writes: {e}"));
-        format!("{prefix}{n}")
+        let n: u64 = match fs::read_to_string(&path) {
+            Ok(text) => text.trim().parse().map_err(|_| {
+                format!(
+                    "could not read the counter in {}: {:?} is not a number.\n  Write the next free number in it \
+                     (one past the highest in {}).",
+                    path.display(),
+                    text.trim(),
+                    self.root.join(if prefix == "t" { "jobs" } else { "batches" }).display()
+                )
+            })?,
+            Err(e) if e.kind() == ErrorKind::NotFound => 1,
+            Err(e) => return Err(describe("read the counter in", &path, &e)),
+        };
+        write_bytes(&path, (n + 1).to_string().as_bytes(), "count on in")?;
+        Ok(format!("{prefix}{n}"))
     }
 
     fn job_path(&self, ticket: &str) -> PathBuf {
@@ -137,8 +207,8 @@ impl Store {
         read_json(&self.job_path(ticket))
     }
 
-    pub fn write_job(&self, job: &Job) {
-        write_json(&self.job_path(&job.ticket), job).expect("a job file writes");
+    pub fn write_job(&self, job: &Job) -> Result<(), String> {
+        save_json(&self.job_path(&job.ticket), job, &format!("save job {} to", job.ticket))
     }
 
     /// Every job, in ticket order.
@@ -146,24 +216,26 @@ impl Store {
         self.kept.jobs(&self.root.join("jobs"))
     }
 
-    /// Changes one job under the lock; the job as changed.
-    pub fn update(&self, ticket: &str, f: impl FnOnce(&mut Job)) -> Option<Job> {
-        let _g = self.lock();
-        let mut job = self.job(ticket)?;
+    /// Changes one job under the lock; the job as changed, none for no such
+    /// job. The lock or the write failing is an error.
+    pub fn update(&self, ticket: &str, f: impl FnOnce(&mut Job)) -> Result<Option<Job>, String> {
+        let _g = self.lock()?;
+        let Some(mut job) = self.job(ticket) else { return Ok(None) };
         f(&mut job);
-        self.write_job(&job);
-        Some(job)
+        self.write_job(&job)?;
+        Ok(Some(job))
     }
 
+    /// The ticket's results folder, made if absent (a failure warned once).
     pub fn results(&self, ticket: &str) -> PathBuf {
         let d = self.root.join("results").join(ticket);
-        let _ = fs::create_dir_all(&d);
+        or_warn(fs::create_dir_all(&d), "make the results folder", &d);
         d
     }
 
     pub fn batch_dir(&self, batch: &str) -> PathBuf {
         let d = self.root.join("batches").join(batch);
-        let _ = fs::create_dir_all(&d);
+        or_warn(fs::create_dir_all(&d), "make the batch folder", &d);
         d
     }
 
@@ -173,13 +245,15 @@ impl Store {
         (!expired).then_some(h)
     }
 
-    pub fn set_hold(&self, hold: Option<&Hold>) {
+    /// Puts the hold on, or lifts it; a hold that cannot be lifted is an error.
+    pub fn set_hold(&self, hold: Option<&Hold>) -> Result<(), String> {
         let path = self.root.join("hold.json");
         match hold {
-            Some(h) => write_json(&path, h).expect("hold.json writes"),
-            None => {
-                let _ = fs::remove_file(path);
-            }
+            Some(h) => save_json(&path, h, "save the hold to"),
+            None => match fs::remove_file(&path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => Err(describe("lift the hold: remove", &path, &e)),
+                _ => Ok(()),
+            },
         }
     }
 
@@ -191,14 +265,17 @@ impl Store {
             .collect()
     }
 
-    pub fn add_timing(&self, t: &Timing) {
+    /// One more timed run for the estimates, a line of `durations.jsonl`.
+    pub fn add_timing(&self, t: &Timing) -> Result<(), String> {
+        let path = self.root.join("durations.jsonl");
+        // A struct of strings and numbers always serializes.
         let line = serde_json::to_string(t).expect("a timing serializes");
-        let mut f = OpenOptions::new()
+        OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.root.join("durations.jsonl"))
-            .expect("durations.jsonl opens");
-        let _ = writeln!(f, "{line}");
+            .open(&path)
+            .and_then(|mut f| writeln!(f, "{line}"))
+            .map_err(|e| describe("keep a run's time in", &path, &e))
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
