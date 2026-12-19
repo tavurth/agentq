@@ -68,6 +68,7 @@ impl Claims {
         read_state(&store.path("claims.json"), "the claims")
     }
 
+    /// Written whole, under the state lock the caller holds.
     pub fn save(&self, store: &Store) -> Result<(), String> {
         save_json(&store.path("claims.json"), self, "save the claims to")
     }
@@ -123,6 +124,7 @@ impl Claims {
         out
     }
 
+    /// The claims their agents say are not whole.
     pub fn unready(&self) -> impl Iterator<Item = &Claim> {
         self.claims.iter().filter(|c| !c.ready)
     }

@@ -18,7 +18,8 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::claims::Claims;
-use crate::store::{mtime, read_json, take_file, write_json, Store};
+use crate::notices::{self, Channel};
+use crate::store::{mtime, read_json, write_json, Store};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -44,6 +45,15 @@ pub struct Block {
     pub path: String,
     pub owner: Option<String>,
     pub why: String,
+}
+
+impl Block {
+    /// A fault in the file itself (it does not parse, its brackets do not
+    /// match, `cargo check` fails there), told to its owner; not a file
+    /// still waiting to be quiet. The kinds are the `why` texts' openings.
+    pub fn is_fault(&self) -> bool {
+        ["does not parse", "brackets", "cargo check"].iter().any(|p| self.why.starts_with(p))
+    }
 }
 
 /// Changed and new files, from the root (`git status`).
@@ -172,20 +182,17 @@ pub fn assess(
 pub fn notify(store: &Store, blocks: &[Block]) {
     let seen_path = store.path("notified.json");
     let seen: Vec<Block> = read_json(&seen_path).unwrap_or_default();
-    crate::store::notices_dir(store);
-    for b in blocks.iter().filter(|b| {
-        b.why.starts_with("does not parse") || b.why.starts_with("brackets") || b.why.starts_with("cargo check")
-    }) {
+    for b in blocks.iter().filter(|b| b.is_fault()) {
         if seen.iter().any(|s| s.path == b.path && s.why == b.why) {
             continue;
         }
-        let who = b.owner.clone().unwrap_or_else(|| "unclaimed".into());
-        crate::store::append(&store.path(&format!("notices/{who}")), &format!("{}: {}\n", b.path, b.why));
+        let who = b.owner.as_deref().unwrap_or("unclaimed");
+        notices::tell(store, who, Channel::Readiness, &format!("{}: {}", b.path, b.why));
     }
     crate::store::warned(write_json(&seen_path, &blocks.to_vec()));
 }
 
 /// The agent's notices, cleared as read.
 pub fn take_notices(store: &Store, agent: &str) -> String {
-    take_file(&store.path(&format!("notices/{agent}")))
+    notices::take(store, agent, Channel::Readiness)
 }

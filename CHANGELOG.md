@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fixed: `notices` ran two kinds of news together on one line (`notice:
+  crates/a releasednotice: t3 stopped`) when an agent had both.
+- Agents' notices are kept by one module, `notices` (`Channel`, `tell`,
+  `take`, `take_lines`, `all_for`); each module's `notices_for` stays.
+  `claims::stale::notice_lines` is now `notices::lines` (the old path still
+  resolves). `store::notices_dir` is gone.
+- `readiness::Block::is_fault`, and `plan::Action::tickets` and `builds`.
 - Errors instead of panics: a queue file or folder that cannot be opened,
   read or written ends the command with one message and exit code 2 (it was
   an `expect` panic and a backtrace, such as "the queue's state.lock

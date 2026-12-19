@@ -16,6 +16,8 @@ fn paths(args: &[String], root: &Path) -> Vec<String> {
     args.iter().map(|p| normalize(p, root)).filter(|p| !p.is_empty()).collect()
 }
 
+/// `claim --agent NAME PATHS... [--next WHAT --in 15m]`: the paths claimed
+/// (ready), the plan kept, overlaps with others' claims said.
 pub fn claim(store: &Store, root: &Path, mut args: Vec<String>) -> Result<String, String> {
     let who = agent(&mut args)?;
     let next = take_flag(&mut args, "--next");
@@ -43,6 +45,7 @@ pub fn claim(store: &Store, root: &Path, mut args: Vec<String>) -> Result<String
     Ok(out)
 }
 
+/// `release --agent NAME [PATHS]`: those claims dropped, or all and the plan.
 pub fn release(store: &Store, root: &Path, mut args: Vec<String>) -> Result<String, String> {
     let who = agent(&mut args)?;
     let ps = paths(&args, root);
@@ -54,6 +57,8 @@ pub fn release(store: &Store, root: &Path, mut args: Vec<String>) -> Result<Stri
     Ok(format!("{who} released {} claims", before - c.claims.len()))
 }
 
+/// `ready` / `unready --agent NAME [PATHS]`: the agent's claims (under
+/// the paths, or all) marked whole or not; an error when none matched.
 pub fn ready(store: &Store, root: &Path, mut args: Vec<String>, ready: bool) -> Result<String, String> {
     let who = agent(&mut args)?;
     let ps = paths(&args, root);
@@ -70,6 +75,7 @@ pub fn ready(store: &Store, root: &Path, mut args: Vec<String>, ready: bool) -> 
     Ok(format!("{who}: {n} claims {}", if ready { "ready" } else { "unready" }))
 }
 
+/// `claims`: who claims what and since when, plans, and overlaps.
 pub fn list(store: &Store) -> String {
     let c = Claims::load(store);
     let t = now();

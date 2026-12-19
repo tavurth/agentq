@@ -11,6 +11,7 @@ mod keep;
 pub mod prebuild;
 pub mod serve;
 pub mod slots;
+mod take;
 pub mod watch;
 
 use std::collections::BTreeMap;
@@ -27,9 +28,9 @@ use crate::graph::Graph;
 use crate::job::{Job, Status};
 use crate::names::cmd;
 use crate::needs::Needs;
-use crate::plan::{self, Action, Ctx};
+use crate::plan::{Action, Ctx};
 use crate::readiness::Block;
-use crate::store::{now, warn_once, Store, Timing};
+use crate::store::{now, Store, Timing};
 
 pub use serve::{running, Served};
 
@@ -229,92 +230,6 @@ impl Runner {
     fn check_before_script(&self, ticket: &str) -> bool {
         let kind = self.store.job(ticket).and_then(|j| self.rules.kinds.get(&j.kind).cloned());
         kind.is_some_and(|k| k.compiles() && !k.prebuilds())
-    }
-
-    /// Under the lock: the plan's next action for the lane, its jobs marked
-    /// started. None when the lock cannot be taken or the action's jobs
-    /// cannot be marked (said once): the lane looks again at its next turn.
-    fn take(&self, lane: &str) -> Option<(Action, String)> {
-        let graph = self.graph();
-        let (_, auto) = self.readiness();
-        let g = self
-            .store
-            .lock()
-            .map_err(|e| warn_once(&format!("run: no job starts until the state lock can be taken: {e}")))
-            .ok()?;
-        let t = now();
-        let mut jobs = self.store.jobs();
-        let decisions = self.decisions(&jobs, &graph);
-        for j in jobs.iter_mut().filter(|j| j.status == Status::Queued) {
-            if let Some(Decision::Fail(why)) = decisions.get(&j.ticket) {
-                j.notes.push(why.clone());
-                j.finish(&Exit::NotRun(why.clone()), t);
-                self.write_job(j);
-            }
-        }
-        let claims = Claims::load(&self.store);
-        for j in jobs.iter_mut().filter(|j| j.status == Status::Queued) {
-            let Some(why) = j.blocked.as_ref().and_then(|b| prebuild::freed(self, b, &claims)) else { continue };
-            j.blocked = None;
-            j.waiting = None;
-            j.notes.push(why);
-            self.write_job(j);
-        }
-        let hold = self.store.hold(self.rules.hold.max_s, t).map(|h| h.reason);
-        let first = crate::priority::Grants::load(&self.store).first(t);
-        let ctx = Ctx {
-            rules: &self.rules,
-            jobs: &jobs,
-            claims: &claims,
-            graph: &graph,
-            hold,
-            now: t,
-            decisions: &decisions,
-            auto: &auto,
-            first: &first,
-            exts: &self.exts,
-        };
-        let p = plan::plan(lane, &ctx);
-        let waiting: BTreeMap<&str, &str> = p.waiting.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-        for j in plan::order(&jobs, &self.rules, &first) {
-            if plan::step(j, &self.rules, &decisions).is_none_or(|(l, _)| l != lane) {
-                continue;
-            }
-            let w = waiting.get(j.ticket.as_str()).map(|s| s.to_string());
-            if j.waiting != w {
-                let mut j = j.clone();
-                j.waiting = w;
-                self.write_job(&j);
-            }
-        }
-        let action = p.action?;
-        let batch = self
-            .store
-            .next_batch(&g)
-            .map_err(|e| warn_once(&format!("run: no job starts until the batch counter can be kept: {e}")))
-            .ok()?;
-        let (tickets, status) = match &action {
-            Action::Cargo { tickets, .. } | Action::Build { tickets, .. } => (tickets.clone(), Status::Building),
-            Action::Run { ticket, .. } => (vec![ticket.clone()], Status::Running),
-            Action::RunBatch { tickets, .. } => (tickets.clone(), Status::Running),
-        };
-        for tk in &tickets {
-            let _ = std::fs::remove_file(self.stop_file(tk));
-            if let Some(mut j) = self.store.job(tk) {
-                if status == Status::Running {
-                    j.running_since = Some(t);
-                }
-                j.status = status;
-                j.started.get_or_insert(t);
-                j.batch = Some(batch.clone());
-                j.waiting = None;
-                // Not run unless marked: another look would start it again.
-                if !self.write_job(&j) {
-                    return None;
-                }
-            }
-        }
-        Some((action, batch))
     }
 
     /// Ends a job: its exit, its notes, its time kept for estimates.

@@ -7,6 +7,7 @@
 //! request's runs, the kind's, the config's guess) only warns. The kind's
 //! `timeout_s` stays the ceiling for every job.
 
+use crate::notices::Channel;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -186,13 +187,12 @@ pub fn tell(store: &crate::store::Store, who: &str, line: &str) {
     if who.is_empty() {
         return;
     }
-    crate::store::notices_dir(store);
-    crate::store::append(&store.path(&format!("notices/{who}.limits")), &format!("{line}\n"));
+    crate::notices::tell(store, who, Channel::Limits, line);
 }
 
 /// The agent's limit notices not yet told, as lines to append; cleared as read.
 pub fn notices_for(store: &crate::store::Store, agent: &str) -> String {
-    crate::claims::stale::notice_lines(&crate::store::take_file(&store.path(&format!("notices/{agent}.limits"))))
+    crate::notices::take_lines(store, agent, Channel::Limits)
 }
 
 /// The stop file's line, when the runner asked to stop the job.

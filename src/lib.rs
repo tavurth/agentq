@@ -21,6 +21,7 @@ pub mod job;
 pub mod limits;
 pub mod names;
 pub mod needs;
+pub mod notices;
 pub mod outside;
 pub mod owner;
 pub mod plan;

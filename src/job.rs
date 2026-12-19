@@ -16,14 +16,17 @@ pub enum Status {
 }
 
 impl Status {
+    /// Finished, one way or another: nothing more will happen to it.
     pub fn done(self) -> bool {
         matches!(self, Status::Passed | Status::Failed | Status::Cancelled)
     }
 
+    /// Started and not finished: building or running.
     pub fn active(self) -> bool {
         matches!(self, Status::Building | Status::Running)
     }
 
+    /// As the board and results say it.
     pub fn word(self) -> &'static str {
         match self {
             Status::Queued => "queued",
@@ -214,6 +217,7 @@ impl Job {
     }
 }
 
+/// `t12` as 12, for ticket order; anything else last.
 pub fn ticket_number(t: &str) -> u64 {
     t.trim_start_matches('t').parse().unwrap_or(u64::MAX)
 }

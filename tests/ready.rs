@@ -6,7 +6,7 @@ mod common;
 
 use std::fs;
 
-use agentq::claims::{normalize, overlaps, Claims};
+use agentq::claims::{normalize, overlaps, rust_input, Claims, Plan};
 use agentq::exec::{Exit, RunSpec};
 use agentq::job::Status;
 use agentq::readiness;
@@ -37,6 +37,45 @@ fn claims_overlap_by_whole_components_and_the_deepest_owns_a_file() {
     assert_eq!(normalize("/r2/src/x.rs", std::path::Path::new("/r")), "r2/src/x.rs", "a sibling is not under the root");
     c.release("DEV", &[]);
     assert_eq!(c.claims.len(), 1);
+}
+
+#[test]
+fn a_release_of_some_paths_keeps_the_plan_and_readiness_follows_folders() {
+    let mut c = Claims::default();
+    c.claim("DEV", &["crates/a".into(), "crates/b/src".into()], 10.0);
+    c.plans.insert("DEV".into(), Plan { what: "test a".into(), at: 100.0 });
+    c.claim("DEV", &["crates/a".into()], 50.0);
+    assert_eq!(c.claims.len(), 2, "claimed again, not twice");
+    assert_eq!(c.claims[0].since, 50.0, "a claim made again is fresh (not stale)");
+    assert_eq!(c.set_ready("DEV", &["crates/b".into()], false), 1, "a folder marks the claims under it");
+    assert_eq!(c.unready().map(|x| x.path.as_str()).collect::<Vec<_>>(), ["crates/b/src"]);
+    assert_eq!(c.set_ready("GUS", &[], false), 0, "nothing of another agent's");
+    c.release("DEV", &["crates/a".into()]);
+    assert_eq!(c.claims.len(), 1);
+    assert!(c.plans.contains_key("DEV"), "a release of some paths keeps the plan");
+    c.release("DEV", &[]);
+    assert!(c.claims.is_empty() && c.plans.is_empty(), "a release of all drops the plan too");
+}
+
+#[test]
+fn only_sources_manifests_and_folders_outside_runtime_dirs_are_build_inputs() {
+    let runtime = vec!["data".to_string(), "assets".to_string()];
+    assert!(rust_input("crates/a/src/lib.rs", &runtime));
+    assert!(rust_input("crates/a/Cargo.toml", &runtime));
+    assert!(rust_input("Cargo.lock", &runtime));
+    assert!(rust_input("crates/a", &runtime), "a folder may hold sources");
+    assert!(!rust_input("crates/a/data", &runtime), "a run-time folder does not");
+    assert!(!rust_input("crates/a/data/trees.toml", &runtime));
+    assert!(!rust_input("README.md", &runtime));
+}
+
+#[test]
+fn only_faults_in_a_file_are_told_not_a_wait_for_quiet() {
+    let block = |why: &str| readiness::Block { path: "a.rs".into(), owner: None, why: why.into() };
+    assert!(block("does not parse: expected `;`").is_fault());
+    assert!(block("brackets: `)` on line 3 closes nothing").is_fault());
+    assert!(block("cargo check: error[E0425]").is_fault());
+    assert!(!block("changed 3s ago, ready when quiet for 45 s").is_fault());
 }
 
 #[test]

@@ -250,10 +250,7 @@ pub fn dispatch(
         }
         "notices" => {
             let who = cli::agent(&mut args)?;
-            let text = crate::readiness::take_notices(store, &who)
-                + crate::claims::stale::notices_for(store, &who).trim_start()
-                + crate::owner::notices_for(store, &who).trim_start()
-                + crate::limits::notices_for(store, &who).trim_start();
+            let text = crate::notices::all_for(store, &who);
             ok(if text.is_empty() { format!("no notices for {who}") } else { text })
         }
         "board" => ok(board::render(store, rules, env.exts, now())),

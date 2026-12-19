@@ -43,6 +43,7 @@ pub struct Timing {
     pub at: f64,
 }
 
+/// Unix seconds now; 0 if the clock is before 1970.
 pub fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
@@ -95,6 +96,7 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T, doing: &str) -> Result<()
     write_bytes(path, text.as_bytes(), doing)
 }
 
+/// As [`write_json`], for bytes already made.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     write_bytes(path, bytes, "write")
 }
@@ -131,13 +133,6 @@ pub fn append(path: &Path, text: &str) {
     or_warn(r, "append to", path);
 }
 
-/// The folder of agents' notices, made if absent (a failure warned once).
-pub fn notices_dir(store: &Store) -> PathBuf {
-    let d = store.path("notices");
-    or_warn(fs::create_dir_all(&d), "make the notices folder", &d);
-    d
-}
-
 impl Store {
     /// The store in `root`, its folders made.
     pub fn open(root: &Path) -> Result<Store, String> {
@@ -168,19 +163,20 @@ impl Store {
         Ok(Guard(f))
     }
 
+    /// The next ticket, `t1`, `t2`, ...: counted under the lock it is given.
     pub fn next_ticket(&self, g: &Guard) -> Result<String, String> {
-        self.next_number(g, "next_ticket", "t")
+        self.next_number(g, "next_ticket", "t", "jobs")
     }
 
     /// Batches are counted apart from tickets: `b1`, `b2`, ...
     pub fn next_batch(&self, g: &Guard) -> Result<String, String> {
-        self.next_number(g, "next_batch", "b")
+        self.next_number(g, "next_batch", "b", "batches")
     }
 
     /// The next number of the counter in `file`, counted on. A counter that
-    /// cannot be read is an error, never counted again from 1 over older
-    /// jobs' files.
-    fn next_number(&self, _g: &Guard, file: &str, prefix: &str) -> Result<String, String> {
+    /// cannot be read is an error, never counted again from 1 over the
+    /// older files in `counted` (the folder its numbers name).
+    fn next_number(&self, _g: &Guard, file: &str, prefix: &str, counted: &str) -> Result<String, String> {
         let path = self.root.join(file);
         let n: u64 = match fs::read_to_string(&path) {
             Ok(text) => text.trim().parse().map_err(|_| {
@@ -189,7 +185,7 @@ impl Store {
                      (one past the highest in {}).",
                     path.display(),
                     text.trim(),
-                    self.root.join(if prefix == "t" { "jobs" } else { "batches" }).display()
+                    self.root.join(counted).display()
                 )
             })?,
             Err(e) if e.kind() == ErrorKind::NotFound => 1,
@@ -203,10 +199,12 @@ impl Store {
         self.root.join("jobs").join(format!("{ticket}.json"))
     }
 
+    /// The ticket's job as its file says; none when absent or unreadable.
     pub fn job(&self, ticket: &str) -> Option<Job> {
         read_json(&self.job_path(ticket))
     }
 
+    /// The job's file written whole; a failure names the file and the fix.
     pub fn write_job(&self, job: &Job) -> Result<(), String> {
         save_json(&self.job_path(&job.ticket), job, &format!("save job {} to", job.ticket))
     }
@@ -233,12 +231,14 @@ impl Store {
         d
     }
 
+    /// The batch's folder (its shared log), made if absent (a failure warned once).
     pub fn batch_dir(&self, batch: &str) -> PathBuf {
         let d = self.root.join("batches").join(batch);
         or_warn(fs::create_dir_all(&d), "make the batch folder", &d);
         d
     }
 
+    /// The hold, while it is on and younger than `max_s` (0: any age).
     pub fn hold(&self, max_s: u64, now: f64) -> Option<Hold> {
         let h: Hold = read_json(&self.root.join("hold.json"))?;
         let expired = max_s > 0 && now - h.since > max_s as f64;
@@ -257,6 +257,7 @@ impl Store {
         }
     }
 
+    /// Every timed run kept, oldest first; lines that do not read are skipped.
     pub fn timings(&self) -> Vec<Timing> {
         fs::read_to_string(self.root.join("durations.jsonl"))
             .unwrap_or_default()
@@ -278,6 +279,7 @@ impl Store {
             .map_err(|e| describe("keep a run's time in", &path, &e))
     }
 
+    /// A file of the state folder by name (`claims.json`).
     pub fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
     }

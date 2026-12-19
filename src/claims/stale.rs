@@ -17,7 +17,7 @@ use crate::claims::Claims;
 use crate::config::ClaimRules;
 use crate::estimate::human;
 use crate::job::{Job, Status};
-use crate::store::{mtime, take_file, Store};
+use crate::store::{mtime, Store};
 
 /// One claim as the sweep sees it.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +34,8 @@ pub struct Verdict {
 }
 
 impl Verdict {
+    /// Released at the next sweep: no job of its agent queued or running,
+    /// past its deadline, and untouched for `untouched_s`.
     pub fn stale(&self, rules: &ClaimRules, now: f64) -> bool {
         !self.busy && now > self.deadline && now - self.touched >= rules.untouched_s as f64
     }
@@ -57,6 +59,7 @@ pub struct Released {
 }
 
 impl Released {
+    /// The release as the runner's log, the board and its agent are told it.
     pub fn line(&self) -> String {
         let unready = if self.was_unready { " (was UNREADY)" } else { "" };
         format!(
@@ -184,14 +187,13 @@ pub fn sweep(store: &Store, root: &Path, rules: &ClaimRules, now: f64) -> Result
 /// The releases kept for `claims --stale` and told to their agents; a
 /// failure is warned once with the path.
 fn record(store: &Store, released: &[Released]) {
-    crate::store::notices_dir(store);
     // A struct of strings, numbers and a bool always serializes.
     let lines: String =
         released.iter().map(|r| serde_json::to_string(r).expect("a release serializes") + "\n").collect();
     crate::store::append(&store.path("released.jsonl"), &lines);
     for r in released {
-        let line = format!("{} (`{} claim` again if you still work there)\n", r.line(), crate::names::cmd());
-        crate::store::append(&store.path(&format!("notices/{}.released", r.agent)), &line);
+        let line = format!("{} (`{} claim` again if you still work there)", r.line(), crate::names::cmd());
+        crate::notices::tell(store, &r.agent, crate::notices::Channel::Released, &line);
     }
 }
 
@@ -207,13 +209,11 @@ pub fn released_since(store: &Store, after: f64) -> Vec<Released> {
 
 /// The agent's releases not yet told, as lines to append; cleared as read.
 pub fn notices_for(store: &Store, agent: &str) -> String {
-    notice_lines(&take_file(&store.path(&format!("notices/{agent}.released"))))
+    crate::notices::take_lines(store, agent, crate::notices::Channel::Released)
 }
 
-/// Each line of a notices file as a line to append to a command's output.
-pub fn notice_lines(text: &str) -> String {
-    text.lines().map(|l| format!("\nnotice: {l}")).collect()
-}
+/// The path of [`crate::notices::lines`] before it moved, kept for existing users.
+pub use crate::notices::lines as notice_lines;
 
 /// The board's lines: the last day's releases.
 pub fn board_section(s: &mut String, store: &Store, now: f64) {

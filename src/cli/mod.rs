@@ -76,6 +76,8 @@ pub fn request(
     Ok(Job::new(ticket, agent, kind_name, args, needs, t))
 }
 
+/// `submit --agent NAME [--needs N] [--expect D] KIND [ARGS]`: the job
+/// queued under the lock; its ticket first, then its ETA and the agent's news.
 pub fn submit(
     store: &Store,
     rules: &Rules,
@@ -190,6 +192,8 @@ pub fn exit_of(job: &Job) -> i32 {
     }
 }
 
+/// `wait TICKET [--timeout S]`: the result once done, with the job's exit
+/// ([`exit_of`]); 124 and the result so far when the timeout passes first.
 pub fn wait(store: &Store, ticket: &str, timeout: Option<f64>) -> Result<(String, i32), String> {
     let start = now();
     loop {
@@ -215,6 +219,8 @@ pub fn wait(store: &Store, ticket: &str, timeout: Option<f64>) -> Result<(String
     }
 }
 
+/// `cancel TICKET`: a queued job is cancelled; a running one is asked to
+/// stop (its `cancel` file), and its result says when it has.
 pub fn cancel(store: &Store, ticket: &str) -> Result<String, String> {
     let t = now();
     let job = store

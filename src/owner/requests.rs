@@ -65,6 +65,7 @@ impl Requests {
         read_state(&store.path("requests.json"), "the owner's requests")
     }
 
+    /// Written whole, under the state lock the caller holds.
     pub fn save(&self, store: &Store) -> Result<(), String> {
         save_json(&store.path("requests.json"), self, "save the owner's requests to")
     }
@@ -78,6 +79,7 @@ impl Requests {
         self.requests.retain(|r| r.open() || r.decided.is_none_or(|d| now - d < KEEP_S));
     }
 
+    /// Files the request under the next id (`r1`, `r2`, ...); the id.
     pub fn add(&mut self, mut r: Request) -> String {
         self.next += 1;
         r.id = format!("r{}", self.next);
@@ -96,10 +98,12 @@ impl Requests {
         all.save(store)
     }
 
+    /// The request by id, to change.
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Request> {
         self.requests.iter_mut().find(|r| r.id == id)
     }
 
+    /// Requests waiting for the owner at their terminal or the runner's dialog.
     pub fn pending(&self) -> impl Iterator<Item = &Request> {
         self.requests.iter().filter(|r| r.state == State::Pending)
     }
@@ -119,6 +123,7 @@ impl Requests {
 }
 
 impl Request {
+    /// Not yet decided: waiting, or being asked now.
     pub fn open(&self) -> bool {
         matches!(self.state, State::Pending | State::Prompting)
     }

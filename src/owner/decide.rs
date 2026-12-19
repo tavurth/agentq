@@ -4,6 +4,7 @@
 use super::prompt::sanitize;
 use super::requests::{Request, Requests, State};
 use super::{Ask, Gate};
+use crate::notices::{self, Channel};
 use crate::store::{now, Store};
 
 /// `approve ID` / `refuse ID [--why W]`, the owner's at their terminal:
@@ -62,13 +63,12 @@ pub fn decide(
     outcome.map(|s| format!("request {id} {verb}d: {s}"))
 }
 
+/// Tells the agent how its request was decided.
 pub(super) fn notify(store: &Store, agent: &str, line: &str) {
-    crate::store::notices_dir(store);
-    crate::store::append(&store.path(&format!("notices/{agent}.owner")), &format!("{line}\n"));
+    notices::tell(store, agent, Channel::Owner, line);
 }
 
 /// The agent's decided requests not yet told, as lines to append; cleared as read.
 pub fn notices_for(store: &Store, agent: &str) -> String {
-    let text = crate::store::take_file(&store.path(&format!("notices/{agent}.owner")));
-    crate::claims::stale::notice_lines(&text)
+    notices::take_lines(store, agent, Channel::Owner)
 }

@@ -154,7 +154,7 @@ fn block(r: &Runner, job: &Job, errors: &[&Diag], claims: &Claims) {
         on,
     };
     let waiting = blocked.waiting_line(t);
-    let note = format!("its build failed only in other agents' files: queued again, {}", waiting);
+    let note = format!("its build failed only in other agents' files: queued again, {waiting}");
     r.update(&job.ticket, |j| {
         j.requeue();
         if j.notes.last() != Some(&note) {

@@ -21,10 +21,12 @@ pub enum Exit {
 }
 
 impl Exit {
+    /// Exit code 0, and only that.
     pub fn passed(&self) -> bool {
         *self == Exit::Code(0)
     }
 
+    /// The process's exit code, when it ran to one.
     pub fn code(&self) -> Option<i32> {
         match self {
             Exit::Code(c) => Some(*c),
@@ -66,12 +68,14 @@ pub struct RunSpec {
 }
 
 impl RunSpec {
+    /// The command line as one string, for logs and the board.
     pub fn line(&self) -> String {
         std::iter::once(self.program.clone()).chain(self.args.iter().cloned()).collect::<Vec<_>>().join(" ")
     }
 }
 
 pub trait Exec: Send + Sync {
+    /// Runs the spec until it ends or is stopped; how it ended.
     fn run(&self, spec: &RunSpec) -> Exit;
 }
 

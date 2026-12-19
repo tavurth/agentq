@@ -60,6 +60,23 @@ pub enum Action {
     RunBatch { tickets: Vec<String>, notes: Vec<String> },
 }
 
+impl Action {
+    /// The tickets it is for.
+    pub fn tickets(&self) -> Vec<String> {
+        match self {
+            Action::Cargo { tickets, .. } | Action::Build { tickets, .. } | Action::RunBatch { tickets, .. } => {
+                tickets.clone()
+            }
+            Action::Run { ticket, .. } => vec![ticket.clone()],
+        }
+    }
+
+    /// Whether it compiles (its jobs are building), not runs.
+    pub fn builds(&self) -> bool {
+        matches!(self, Action::Cargo { .. } | Action::Build { .. })
+    }
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan {
     pub action: Option<Action>,
