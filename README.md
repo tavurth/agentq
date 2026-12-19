@@ -51,8 +51,16 @@ that are not theirs. agentq puts every heavy job behind one runner:
 ## Install
 
 ```sh
-cargo install --git https://github.com/tavurth/agentq
+git clone https://github.com/tavurth/agentq
+cargo install --path agentq
 ```
+
+The repository uses SHA-256 object IDs, which cargo's own git fetcher
+cannot clone yet: `cargo install --git` fails with "unknown remote object
+format 'sha256'", and with `net.git-fetch-with-cli` it fails with
+"mismatched algorithms: client sha1; server sha256", because cargo makes
+its local copy as SHA-1 either way. A plain `git clone` works (tested with
+git 2.55 and cargo 1.100).
 
 Needs Rust 1.97 or later, on macOS or Linux.
 

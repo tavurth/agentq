@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Install: the README now clones with git and runs `cargo install --path`.
+  `cargo install --git` cannot fetch this repository, whose object IDs are
+  SHA-256 (cargo makes its local copy as SHA-1, with or without
+  `net.git-fetch-with-cli`).
 - Fixed: `notices` ran two kinds of news together on one line (`notice:
   crates/a releasednotice: t3 stopped`) when an agent had both.
 - Agents' notices are kept by one module, `notices` (`Channel`, `tell`,
