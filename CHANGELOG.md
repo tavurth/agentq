@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A state lock that cannot be opened or taken now says why: the file, the
+  error, and for a refused permission the account running agentq, the
+  owners and modes of the lock and its folder, and the `chmod g+w` that
+  makes a queue shared between accounts usable by both (it was a bare
+  `expect` panic: "the queue's state.lock opens").
+
 - A script kind's own build (`prebuild`, for each of its `packages`) is run
   by the queue first with cargo's JSON messages: its errors are put to their
   files' claimers. When every error is in files other agents claim, the job

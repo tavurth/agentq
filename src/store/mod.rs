@@ -3,6 +3,7 @@
 //! rename of a whole file; every change of state is made under one lock.
 
 mod jobs;
+mod lock_error;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -12,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::job::Job;
+use lock_error::lock_error;
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -97,14 +99,17 @@ impl Store {
     }
 
     /// The state lock (blocking): every read-change-write of state takes it.
+    /// A lock that cannot be opened or taken ends the command with a message
+    /// naming the file, who runs agentq, who owns the file, and the fix.
     pub fn lock(&self) -> Guard {
+        let path = self.root.join("state.lock");
         let f = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.root.join("state.lock"))
-            .expect("the queue's state.lock opens");
-        f.lock().expect("the queue's state.lock locks");
+            .open(&path)
+            .unwrap_or_else(|e| panic!("{}", lock_error(&path, "open", &e)));
+        f.lock().unwrap_or_else(|e| panic!("{}", lock_error(&path, "take", &e)));
         Guard(f)
     }
 
