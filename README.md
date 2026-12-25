@@ -309,6 +309,12 @@ name, may hold them under a hold whatever their lane, and may add commands
 
 ## The owner's gate and its threat model
 
+Agentq does not try to stop agents doing things. It tries to make sure nothing
+consequential happens anonymously: the board names who claims what, a compile error
+goes to the file's claimer, and a gated command is put to a named human: the dialog
+says `ada asks: priority for 30m`, never `an agent asks`. The gate is accountability,
+not a firewall: an agent may ask, and the owner answers.
+
 By default, agents run as the owner's own user. Nothing a process of that user can read
 or write tells an agent from the owner: a file, a flag, an environment
 variable or a socket can all be made by the agent. So agentq does not try to

@@ -1,4 +1,4 @@
-//! Agents' notices: each kind of news in its own file, kept like email —
+//! Agents' notices: each kind of news in its own file, kept like email:
 //! reading marks it seen, nothing is deleted, and the archive stays whole.
 
 mod common;
