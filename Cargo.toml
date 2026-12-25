@@ -40,3 +40,7 @@ toml = "1"
 # The owner's gate: LocalAuthentication (Touch ID or the login password).
 block2 = "0.6"
 objc2 = "0.6"
+
+[dev-dependencies]
+# The tests read the `--json` outputs back.
+serde_json = "1"

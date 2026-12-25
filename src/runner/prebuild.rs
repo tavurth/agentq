@@ -153,7 +153,8 @@ fn block(r: &Runner, job: &Job, errors: &[&Diag], claims: &Claims) {
         told: before.is_some_and(|b| b.told),
         on,
     };
-    let waiting = blocked.waiting_line(t);
+    let waiting = blocked.waiting_line();
+    let since = blocked.since;
     let note = format!("its build failed only in other agents' files: queued again, {waiting}");
     r.update(&job.ticket, |j| {
         j.requeue();
@@ -161,6 +162,7 @@ fn block(r: &Runner, job: &Job, errors: &[&Diag], claims: &Claims) {
             j.notes.push(note.clone());
         }
         j.waiting = Some(waiting.clone());
+        j.waiting_since = Some(since);
         j.blocked = Some(blocked.clone());
     });
 }

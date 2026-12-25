@@ -90,10 +90,18 @@ pub fn command(
     env_agent: Option<String>,
     now: f64,
 ) -> Result<String, String> {
-    let as_agent = take_flag(&mut args, "--agent").or(env_agent).filter(|a| !a.trim().is_empty());
+    let as_agent = match take_flag(&mut args, "--agent").or(env_agent).filter(|a| !a.trim().is_empty()) {
+        Some(a) => Some(crate::owner::prompt::agent_name(&a)?),
+        None => None,
+    };
     let within = take_flag(&mut args, "--for");
     let why = take_flag(&mut args, "--why");
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // The positional words are agent names or `off`; a name is checked like
+    // `--agent`'s, as it is kept in `priority.json` and shown on the board.
+    for w in words.iter().filter(|w| **w != "off") {
+        crate::owner::prompt::agent_name(w)?;
+    }
     let asking = within.is_some() || why.is_some();
     let c = cmd();
     match (words.as_slice(), as_agent) {

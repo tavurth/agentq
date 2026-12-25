@@ -12,14 +12,16 @@ pub mod check;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::claims::Claims;
 use crate::notices::{self, Channel};
-use crate::store::{mtime, read_json, write_json, Store};
+use crate::store::{mtime, read_json, warn_once, write_json, Store};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -28,14 +30,32 @@ pub struct ReadyRules {
     pub quiet_s: u64,
     /// Tier 1 for `.rs`: parsed with syn (needs the `rust` feature).
     pub parse_rust: bool,
-    /// Tier 1 for files of these extensions: `()[]{}` matched outside `//`
-    /// comments, for languages with no parser at hand.
+    /// Tier 1 for files of these extensions: `()[]{}` matched outside
+    /// `//`, `#` and `/* */` comments and quoted strings, for languages
+    /// with no parser at hand.
     pub brackets: Vec<String>,
+    /// Tier 1 by the project's own parser, per extension: the command run
+    /// on a changed file from the root, `{file}` replaced by its path
+    /// (appended when absent). A nonzero exit marks the file not ready,
+    /// the first line of its output the reason. A parser for an extension
+    /// takes precedence over the built-in checks for it. Results are
+    /// cached by the file's time and size, so a file is parsed again only
+    /// when it is saved again.
+    pub parsers: BTreeMap<String, Vec<String>>,
+    /// Seconds a parser command may run before it is killed and the file
+    /// let through.
+    pub parser_timeout_s: u64,
 }
 
 impl Default for ReadyRules {
     fn default() -> Self {
-        ReadyRules { quiet_s: 45, parse_rust: cfg!(feature = "rust"), brackets: Vec::new() }
+        ReadyRules {
+            quiet_s: 45,
+            parse_rust: cfg!(feature = "rust"),
+            brackets: Vec::new(),
+            parsers: BTreeMap::new(),
+            parser_timeout_s: 30,
+        }
     }
 }
 
@@ -52,7 +72,7 @@ impl Block {
     /// match, `cargo check` fails there), told to its owner; not a file
     /// still waiting to be quiet. The kinds are the `why` texts' openings.
     pub fn is_fault(&self) -> bool {
-        ["does not parse", "brackets", "cargo check"].iter().any(|p| self.why.starts_with(p))
+        ["does not parse", "brackets", "parser:", "cargo check"].iter().any(|p| self.why.starts_with(p))
     }
 }
 
@@ -101,36 +121,176 @@ fn parse_rust(_text: &str) -> Option<String> {
     None
 }
 
-/// Unmatched `()[]{}` outside comments, said with its line.
+/// Tier 1 of one changed file: the project's own parser command for its
+/// extension where one is configured, else the built-in checks (the Rust
+/// parser, bracket matching).
+fn tier1_fault(root: &Path, file: &str, rules: &ReadyRules) -> Option<String> {
+    let ext = file.rsplit_once('.').map(|(_, e)| e);
+    if let Some(cmd) = ext.and_then(|e| rules.parsers.get(e)) {
+        return parser_fault(root, file, cmd, rules.parser_timeout_s);
+    }
+    let text = fs::read_to_string(root.join(file)).unwrap_or_default();
+    parse_fault(file, &text, rules)
+}
+
+/// The project's parser run on one changed file: a nonzero exit is a
+/// fault, the first line of its output the reason. A command that cannot
+/// start, or that runs past the timeout, is warned of once and the file
+/// let through: a missing or hung parser must not hold the whole queue.
+fn parser_fault(root: &Path, file: &str, cmd: &[String], timeout_s: u64) -> Option<String> {
+    let (program, rest) = cmd.split_first()?;
+    let placed = rest.iter().any(|a| a.contains("{file}"));
+    let mut command = Command::new(program);
+    command
+        .args(rest.iter().map(|a| a.replace("{file}", file)))
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if !placed {
+        command.arg(file);
+    }
+    let mut child = match command.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            warn_once(&format!("readiness: the parser {program:?} could not start: {e}; its files are let through"));
+            return None;
+        }
+    };
+    // The output read on threads of its own, so a full pipe cannot block
+    // the child while this thread polls it.
+    let stdout = child.stdout.take().map(read_pipe);
+    let stderr = child.stderr.take().map(read_pipe);
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if start.elapsed() >= Duration::from_secs(timeout_s.max(1)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    warn_once(&format!(
+                        "readiness: the parser {program:?} ran past {timeout_s} s on {file}; the file is let through"
+                    ));
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => break None,
+        }
+    };
+    let collected = |t: Option<std::thread::JoinHandle<std::io::Result<String>>>| {
+        t.and_then(|t| t.join().ok()).and_then(|r| r.ok()).unwrap_or_default()
+    };
+    let (out, err) = (collected(stdout), collected(stderr));
+    status.filter(|s| !s.success()).map(|s| {
+        let text = if err.trim().is_empty() { out } else { err };
+        let line = text.lines().next().unwrap_or("").trim();
+        match line.is_empty() {
+            true => format!("parser: exited {s}"),
+            false => format!("parser: {line}"),
+        }
+    })
+}
+
+/// A child's pipe read to its end on a thread of its own.
+fn read_pipe(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<std::io::Result<String>> {
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        pipe.read_to_string(&mut s).map(|_| s)
+    })
+}
+
+/// Unmatched `()[]{}` outside `//`, `#` and `/* */` comments and quoted
+/// strings, said with its line. A string ends at its newline, so an
+/// unterminated one cannot hide the rest of the file.
 pub fn brackets(text: &str) -> Option<String> {
     let mut stack: Vec<(char, usize)> = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let code = line.split("//").next().unwrap_or_default();
-        for c in code.chars() {
-            let want = match c {
-                ')' => '(',
-                ']' => '[',
-                '}' => '{',
-                '(' | '[' | '{' => {
-                    stack.push((c, n + 1));
-                    continue;
-                }
-                _ => continue,
-            };
-            match stack.pop() {
-                Some((open, _)) if open == want => {}
-                Some((open, at)) => {
-                    return Some(format!("brackets: `{c}` on line {} closes `{open}` from line {at}", n + 1))
-                }
-                None => return Some(format!("brackets: `{c}` on line {} closes nothing", n + 1)),
+    let mut line = 1usize;
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\n' {
+            line += 1;
+            quote = None;
+            continue;
+        }
+        if let Some(q) = quote {
+            if c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
             }
+            continue;
+        }
+        match c {
+            '/' if chars.peek() == Some(&'/') => skip_line(&mut chars, &mut line),
+            '/' if chars.peek() == Some(&'*') => skip_block(&mut chars, &mut line),
+            '#' => skip_line(&mut chars, &mut line),
+            '"' | '\'' => quote = Some(c),
+            '(' | '[' | '{' => stack.push((c, line)),
+            ')' | ']' | '}' => {
+                let want = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                match stack.pop() {
+                    Some((open, _)) if open == want => {}
+                    Some((open, at)) => {
+                        return Some(format!("brackets: `{c}` on line {line} closes `{open}` from line {at}"))
+                    }
+                    None => return Some(format!("brackets: `{c}` on line {line} closes nothing")),
+                }
+            }
+            _ => {}
         }
     }
     stack.pop().map(|(open, at)| format!("brackets: `{open}` from line {at} is never closed"))
 }
 
+/// The rest of a line comment, its newline counted.
+fn skip_line(chars: &mut std::iter::Peekable<std::str::Chars>, line: &mut usize) {
+    for c in chars.by_ref() {
+        if c == '\n' {
+            *line += 1;
+            break;
+        }
+    }
+}
+
+/// The rest of a `/* */` block comment, its newlines counted.
+fn skip_block(chars: &mut std::iter::Peekable<std::str::Chars>, line: &mut usize) {
+    chars.next(); // the '*'
+    let mut prev = '*';
+    for c in chars.by_ref() {
+        if c == '\n' {
+            *line += 1;
+        }
+        if prev == '*' && c == '/' {
+            break;
+        }
+        prev = c;
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
-struct ParseCache(BTreeMap<String, (u128, u64, Option<String>)>);
+struct ParseCache {
+    /// The rules the faults were found under: a changed config starts the
+    /// cache again, so a new parser is not answered with an old fault.
+    #[serde(default)]
+    rules: u64,
+    #[serde(default)]
+    files: BTreeMap<String, (u128, u64, Option<String>)>,
+}
+
+/// The rules as a number, for the parse cache's invalidation.
+fn rules_hash(rules: &ReadyRules) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{rules:?}").hash(&mut h);
+    h.finish()
+}
 
 /// Tiers 1 and 2 over the changed files: the ones not ready. Parses are
 /// cached by mtime and size, so only a file saved again is parsed again.
@@ -144,6 +304,10 @@ pub fn assess(
 ) -> Vec<Block> {
     let cache_path = store.path("parse_cache.json");
     let mut cache: ParseCache = read_json(&cache_path).unwrap_or_default();
+    let rules_at = rules_hash(rules);
+    if cache.rules != rules_at {
+        cache = ParseCache { rules: rules_at, files: BTreeMap::new() };
+    }
     let mut out = Vec::new();
     for f in files {
         let Ok(meta) = fs::metadata(root.join(f)) else {
@@ -153,12 +317,11 @@ pub fn assess(
             continue;
         }
         let stamp = (mtime(&meta) * 1e9) as u128;
-        let fault = match cache.0.get(f) {
+        let fault = match cache.files.get(f) {
             Some((m, s, fault)) if *m == stamp && *s == meta.len() => fault.clone(),
             _ => {
-                let text = fs::read_to_string(root.join(f)).unwrap_or_default();
-                let fault = parse_fault(f, &text, rules);
-                cache.0.insert(f.clone(), (stamp, meta.len(), fault.clone()));
+                let fault = tier1_fault(root, f, rules);
+                cache.files.insert(f.clone(), (stamp, meta.len(), fault.clone()));
                 fault
             }
         };
@@ -172,7 +335,7 @@ pub fn assess(
         };
         out.push(Block { path: f.clone(), owner: claims.owner(f).map(String::from), why });
     }
-    cache.0.retain(|k, _| files.contains(k));
+    cache.files.retain(|k, _| files.contains(k));
     crate::store::warned(write_json(&cache_path, &cache));
     out
 }

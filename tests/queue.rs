@@ -177,7 +177,7 @@ fn estimates_come_from_past_runs_of_the_same_packages_then_the_kind_then_the_gue
     let e = estimate::estimate("test", "planner", &past, &rules);
     assert_eq!((e.secs, e.from.contains("2 past runs of test on planner")), (15.0, true));
     let e = estimate::estimate("test", "sites", &past, &rules);
-    assert!((e.secs - 130.0 / 3.0).abs() < 1e-9);
+    assert_eq!(e.secs, 20.0, "the median of 100, 10 and 20: one slow run does not move it");
     assert_eq!(parse_duration("15m").unwrap(), 900.0);
     assert_eq!(parse_duration("90s").unwrap(), 90.0);
     assert!(parse_duration("soon").is_err());
@@ -235,4 +235,12 @@ fn the_kept_jobs_follow_every_write_to_the_folder() {
     assert_eq!(ticket(&one)[1].1, Status::Running, "another store's change to a kept job");
     std::fs::remove_file(s.root.join("target/queue/jobs/t1.json")).unwrap();
     assert_eq!(ticket(&one), [("t2".to_string(), Status::Running)], "a removed job");
+}
+
+#[test]
+fn the_median_ignores_one_slow_run() {
+    let mut v = vec![10.0, 12.0, 11.0, 600.0, 9.0];
+    assert_eq!(estimate::median(&mut v), 11.0);
+    let mut even = vec![10.0, 20.0, 30.0, 600.0];
+    assert_eq!(estimate::median(&mut even), 25.0);
 }

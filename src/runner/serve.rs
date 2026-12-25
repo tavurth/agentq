@@ -49,6 +49,8 @@ impl Runner {
                 j.notes.push("log pruned (older than the rules keep)".into());
             });
         }
+        // The notices' archive is kept as long as the logs are.
+        crate::notices::prune(&self.store, age, t);
     }
 
     /// Releases claims left behind (`stale`), each said in the runner's log.

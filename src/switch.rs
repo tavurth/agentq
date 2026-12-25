@@ -65,7 +65,7 @@ pub fn board_lines(store: &Store, rules: &Rules, now: f64) -> Vec<String> {
 /// `switch [NAME [on|off]] [--why W]`: lists the switches, says one, or
 /// sets it through the gate.
 pub fn command(store: &Store, rules: &Rules, gate: &Gate, mut args: Vec<String>, now: f64) -> Result<String, String> {
-    let who = asker(&mut args);
+    let who = asker(&mut args)?;
     let why = take_flag(&mut args, "--why");
     let all = load(store);
     let word = |n: &str| if all.get(n).is_some_and(|s| s.on) { "on" } else { "off" };

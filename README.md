@@ -12,7 +12,8 @@ agents may not do alone with a finger on Touch ID.
 
 ![agentq board: three agents' claims (one unready), a running build, two tests waiting on the unready files, one agent with the owner's priority and another's priority request waiting for the owner](docs/board.png)
 
-[Why](#why) · [Install](#install) · [Quick start](#quick-start) · [Commands](#commands) ·
+[Why](#why) · [Install](#install) · [Quick start](#quick-start) ·
+[Non-Rust projects](#non-rust-projects) · [Commands](#commands) ·
 [Config reference](docs/config.md) · [Extensions](#extensions) · [Platform status](#platform-status) ·
 [The owner's gate](#the-owners-gate-and-its-threat-model) · [State](#state) · [Building](#building)
 
@@ -30,7 +31,9 @@ that are not theirs. agentq puts every heavy job behind one runner:
 - **Claims and readiness.** Agents claim the files they edit and say when a
   change across files is whole (`unready` / `ready`). A job waits (up to a
   limit) on another agent's unready files in what it reads; changed files are
-  also checked without asking: Rust parsed, brackets matched, quiet for a while.
+  also checked without asking: Rust parsed, the project's own parser run
+  (`readiness.parsers`), brackets matched (outside comments and quoted
+  strings), quiet for a while.
   A job whose build fails only in another agent's file waits for that file
   instead of failing, and the board names the file and its claimer.
 - **Estimates.** Every job says when it should start and how long it takes,
@@ -164,20 +167,54 @@ paths, then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.agentq.
 launchd starts the runner again whenever it exits (idle, or replaced by a
 rebuilt binary). `launchctl bootout gui/$(id -u)/dev.agentq.myproject` stops it.
 
+## Non-Rust projects
+
+Everything but the `[cargo]` section works for any language: the lanes,
+claims, readiness, estimates, limits and the owner's gate. A TypeScript or
+Python project writes script kinds and gives its agents the same three
+lines (submit, wait, claim):
+
+```toml
+[kinds.test]
+mode = "script"
+command = ["npm", "test", "--", "{args}"]
+lane = "light"
+estimate_s = 60
+
+[kinds.lint]
+mode = "script"
+command = ["npx", "tsc", "--noEmit"]
+estimate_s = 30
+
+[readiness.parsers]
+# the project's own parser, run on each changed file from the root and
+# cached until the file or this config changes; a nonzero exit means the
+# file is not ready, the first line of its output the reason:
+ts = ["npx", "tsc", "--noEmit", "{file}"]
+py = ["python3", "-m", "py_compile", "{file}"]
+```
+
+With no parser configured, `readiness.brackets` gives the cheap check
+(brackets matched outside comments and quoted strings). What stays
+cargo-only: merged builds, binary fingerprints, and compile errors routed
+to the files' claimers. A project with its own build system can go further
+with a custom kind handler (see [Extensions](#extensions)).
+
 ## Commands
 
 ```text
 submit --agent NAME [--needs N] [--expect 20m] KIND [ARGS]   queue a job; ticket first, then its ETA
 wait TICKET [--timeout S]     its result when done; exits with the job's code (124: still running)
-result TICKET / log TICKET    its result now / its whole log
+result TICKET [--json] / log TICKET   its result now (--json: as JSON) / its whole log
 cancel TICKET                 dropped if queued, stopped if running
-board                         hold, runner, claims, requests, running, queued with ETAs, recent
+board [--json]                hold, runner, claims, requests, running, queued with ETAs, recent
 kinds                         the kinds and their lanes
 claim --agent NAME PATHS... [--next WHAT --in 15m]
 unready / ready --agent NAME [PATHS]
 release --agent NAME [PATHS]  drop claims (all, and the plan, with no paths)
-claims [--stale]              who claims what; --stale: when each would be released
-notices --agent NAME          files found not ready, claims released, requests decided, jobs overdue or stopped
+claims [--stale] [--json]     who claims what; --stale: when each would be released
+notices --agent NAME [--all]  your news not yet seen (reading marks it seen, nothing is
+                              deleted); --all: the whole archive kept
 hold [--reason WHY] / go      pause new work in the held lanes / lift it
 switch [NAME [on|off]]        the owner's switches, which jobs read
 priority AGENT [--for 30m]    the owner: AGENT's jobs start first (ends by itself)
@@ -198,7 +235,7 @@ requester and `limits.tell` (the owner) get a notice. Past `stop_after` times
 it (and `stop_floor_s`) it is stopped, its exit recorded as `stopped: 30 times
 its estimate of 37 s (the kind's limit is 3600 s)`, and its time is not kept
 for estimates. Only a strong estimate stops a job: `--expect` at submit, or
-the mean of at least `strong_runs` passed runs of the same request (kind and
+the median of at least `strong_runs` passed runs of the same request (kind and
 arguments). Anything else (other requests on the same packages, the kind's
 runs, its guess) is weak and only warns. A merged build is judged by its
 longest request's estimate, asks in one process by their sum, each
@@ -374,7 +411,9 @@ to files or other services across accounts.
 Everything lives in the state folder: `jobs/T.json` (one a ticket),
 `results/T/` (its log and collected files), `batches/`, `claims.json`,
 `hold.json`, `priority.json`, `requests.json`, `binaries.json` (cargo
-fingerprints), `durations.jsonl` (timings), `notices/`, `runner.lock` and
+fingerprints), `durations.jsonl` (timings), `notices/` (each agent's news,
+kept like email: reading marks it seen in `notices/seen.json`, nothing is
+deleted, `notices --all` shows the archive), `runner.lock` and
 `runner.pid`. Any script can read them; change them only through agentq.
 
 ### When a file fails

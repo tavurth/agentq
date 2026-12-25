@@ -63,7 +63,7 @@ fn a_job_past_its_warning_is_marked_overdue_and_told() {
     let j = job(&r, &t);
     let o = j.overdue.clone().expect("overdue");
     assert_eq!(o.estimate_s, 30.0);
-    assert!(j.notes.iter().any(|n| n.contains("overdue 1m40s of ~30s (2 passed runs of this same request)")));
+    assert!(j.notes.iter().any(|n| n.contains("overdue 1m40s of ~30s (median of 2 passed runs of this same request)")));
     assert!(agentq::cli::result_text(&j, NOW).contains("overdue: past its limit's warning at 1m40s of ~30s"));
     assert!(limits::notices_for(&r.store, "FAY").contains("overdue 1m40s of ~30s"));
     assert!(limits::notices_for(&r.store, "owner").contains("FAY check -p a"));
@@ -87,7 +87,7 @@ fn a_strong_estimate_stops_past_the_multiple_and_the_floor() {
     let line = stop_line(&r, &t).expect("stopped");
     assert_eq!(line, "stopped: 30 times its estimate of 10 s (the kind's limit is 1800 s)");
     assert!(limits::notices_for(&r.store, "FAY").contains(&line));
-    assert!(job(&r, &t).notes.iter().any(|n| n.contains("the estimate: 2 passed runs of this same request")));
+    assert!(job(&r, &t).notes.iter().any(|n| n.contains("the estimate: median of 2 passed runs of this same request")));
 }
 
 #[test]

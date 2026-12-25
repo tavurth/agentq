@@ -105,6 +105,13 @@ pub fn list(store: &Store) -> String {
     s
 }
 
+/// `claims --json`: the claims as JSON, for an agent to read rather than
+/// parse the text.
+pub fn list_json(store: &Store) -> String {
+    let c = Claims::load(store);
+    serde_json::to_string_pretty(&c).unwrap_or_else(|e| format!("could not write the claims as JSON: {e}"))
+}
+
 /// `fingerprint KIND|BINARY`: the binary's sources now, and its last build.
 pub fn show_fingerprint(store: &Store, rules: &Rules, root: &Path, name: &str) -> Result<String, String> {
     if rules.cargo.is_none() {

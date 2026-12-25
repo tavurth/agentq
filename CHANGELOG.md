@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- Agent names are checked everywhere, not only when an agent asks the owner:
+  1 to 32 of `A-Z a-z 0-9 _ - .`, at the command line's own check (`cli::asker`,
+  so `submit`, `claim`, `notices`, `priority`, `hold`, `go`, `switch` and the
+  rest) and as a backstop in `notices` itself. A name is also a file name
+  (`notices/{agent}`), and one like `../jobs/t1.json` could once read, delete
+  or append to files outside the state folder; it cannot now.
+- Notices are kept like email: reading marks them seen (`notices/seen.json`
+  holds each file's line count), nothing is deleted, and `notices --all` shows
+  the whole archive. `submit`, `claim` and `wait` still show an agent's news,
+  but a lost output no longer loses the message. The archive is pruned with
+  the logs (`runner.prune`).
+- A waiting job's file is no longer rewritten as the seconds pass: the reason
+  is saved with the wait's start (`Job::waiting_since`), and the seconds so
+  far are added where the line is shown (the board, `result`).
+- The brackets readiness check ignores quoted strings and `#` comments as
+  well as `//` ones, so a `"{"` in a string or a URL no longer marks a
+  healthy file not ready.
+- Estimates are medians, not means (`estimate::median`), in the ETAs and in
+  the strong estimates the limits stop jobs against: one slow run on a busy
+  machine does not move them.
+- `board --json`, `claims --json` and `result TICKET --json` print the state
+  as JSON, for an agent to read rather than parse the text.
+- Readiness tier 1 by the project's own parser: `[readiness.parsers]` maps
+  an extension to a command run on each changed file (`{file}` replaced by
+  its path from the root, appended when absent). A nonzero exit marks the
+  file not ready, the first line of its output the reason, told to its
+  owner; a command that cannot start or runs past `readiness.parser_timeout_s`
+  is warned of once and the file let through, so a missing or hung parser
+  never holds the queue. Results are cached by the file's time and size.
+- The brackets check also ignores `/* */` block comments.
+- The parse cache is invalidated when the readiness config changes: it once
+  answered a new parser with an old parser's fault.
+
 - Install: the README now clones with git and runs `cargo install --path`.
   `cargo install --git` cannot fetch this repository, whose object IDs are
   SHA-256 (cargo makes its local copy as SHA-1, with or without

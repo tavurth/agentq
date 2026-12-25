@@ -221,6 +221,7 @@ impl Runner {
             self.update(tk, |j| {
                 j.requeue();
                 j.waiting = Some(format!("waiting on {}", why.join(", ")));
+                j.waiting_since = Some(t);
             });
         }
         true

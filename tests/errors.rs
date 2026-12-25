@@ -188,3 +188,24 @@ fn the_runner_carries_on_past_a_job_file_it_cannot_write() {
     drain(&r);
     assert_eq!(job(&r, &t).status, Status::Passed, "run once the folder is writable again");
 }
+
+#[test]
+fn an_agent_name_cannot_point_outside_the_state_folder() {
+    // At the command line's own check:
+    let mut args = vec!["--agent".to_string(), "../evil".to_string()];
+    assert!(agentq::cli::agent(&mut args).is_err());
+    let mut args = vec!["--agent".to_string(), "ada".to_string()];
+    assert_eq!(agentq::cli::agent(&mut args).unwrap(), "ada");
+
+    // End to end: the binary refuses the name, and nothing is touched.
+    let s = scratch("errors_agent_name");
+    let state = project(&s);
+    let job = state.join("jobs/t1.json");
+    fs::write(&job, "{}").unwrap();
+    let err = failed(&agentq(&s.root, &["notices", "--agent", "../jobs/t1.json"]));
+    assert!(err.contains("agent name"), "{err}");
+    assert_eq!(fs::read_to_string(&job).unwrap(), "{}", "the job file is not read or deleted through a name");
+    let err = failed(&agentq(&s.root, &["submit", "--agent", "../../evil", "run", "echo", "hi"]));
+    assert!(err.contains("agent name"), "{err}");
+    assert!(!s.root.join("evil").exists());
+}

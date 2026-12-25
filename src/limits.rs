@@ -2,7 +2,7 @@
 //! a running job is overdue: marked on the board and in its result, and
 //! told to its requester and the owner. Past `stop_after` times it (and
 //! `stop_floor_s`) it is stopped, but only when the estimate is strong:
-//! declared with `--expect`, or the mean of at least `strong_runs` passed
+//! declared with `--expect`, or the median of at least `strong_runs` passed
 //! runs of the same request (kind and arguments). A weak estimate (another
 //! request's runs, the kind's, the config's guess) only warns. The kind's
 //! `timeout_s` stays the ceiling for every job.
@@ -128,7 +128,7 @@ fn took(job: &Job, rules: &Rules) -> Option<f64> {
     Some(job.finished? - began(job, rules)?)
 }
 
-/// The estimate a job's limits follow: declared, else the mean of the
+/// The estimate a job's limits follow: declared, else the median of the
 /// last passed runs of the same request, else the queue's estimate (weak).
 pub fn estimate(job: &Job, jobs: &[Job], timings: &[Timing], rules: &Rules) -> Judged {
     if let Some(s) = job.expect_s {
@@ -144,8 +144,13 @@ pub fn estimate(job: &Job, jobs: &[Job], timings: &[Timing], rules: &Rules) -> J
     same.sort_by(|a, b| b.0.total_cmp(&a.0));
     same.truncate(rules.runner.estimate_history.max(1));
     if same.len() >= want {
-        let mean = same.iter().map(|x| x.1).sum::<f64>() / same.len() as f64;
-        return Judged { secs: mean, from: format!("{} passed runs of this same request", same.len()), strong: true };
+        let mut secs: Vec<f64> = same.iter().map(|x| x.1).collect();
+        let median = crate::estimate::median(&mut secs);
+        return Judged {
+            secs: median,
+            from: format!("median of {} passed runs of this same request", same.len()),
+            strong: true,
+        };
     }
     let e = estimate::of(job, timings, rules);
     let from =

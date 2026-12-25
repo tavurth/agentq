@@ -20,7 +20,7 @@ poll_ms = 500
 prune_logs_after_days = 7
 board_recent = 12
 ready_wait_s = 600        # longest a job waits on others' unready files
-estimate_history = 5      # past runs averaged
+estimate_history = 5      # past runs kept, their median taken
 max_attempts = 2          # starts of a job whose runner died under it
 test_slots = 1            # requesters of a merged cargo test whose binaries run at once
 
@@ -51,7 +51,17 @@ words_max = 200           # an agent's reason is cut to this
 [readiness]
 quiet_s = 45              # a changed file must be untouched this long
 parse_rust = true         # tier 1 for .rs (the `rust` feature)
-brackets = ["js", "ts"]   # tier 1 for these extensions: ()[]{} matched
+brackets = ["js", "ts"]   # tier 1 for these extensions: ()[]{} matched outside
+                          # //, # and /* */ comments and quoted strings
+parser_timeout_s = 30     # a parser command killed past it; the file let through
+
+[readiness.parsers]       # tier 1 by the project's own parser, per extension:
+ts = ["npx", "tsc", "--noEmit", "{file}"]        # run on a changed file from the
+py = ["python3", "-m", "py_compile", "{file}"]   # root; {file} appended when absent.
+                          # A nonzero exit: not ready, the first output line the
+                          # reason, told to its owner. Cached until the file or
+                          # this config changes; a parser that cannot start is
+                          # warned of once and its files let through.
 
 [cargo]                   # present: the cargo modes are on
 lane = "build"

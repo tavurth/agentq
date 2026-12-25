@@ -79,6 +79,11 @@ pub struct Job {
     /// Why it has not started, while queued.
     #[serde(default)]
     pub waiting: Option<String>,
+    /// When the wait began: the seconds so far are added where the line is
+    /// shown, not saved, so a waiting job's file is not rewritten as the
+    /// seconds pass.
+    #[serde(default)]
+    pub waiting_since: Option<f64>,
     /// Run alone: a merged build it was in failed elsewhere.
     #[serde(default)]
     pub solo: bool,
@@ -141,12 +146,12 @@ impl Blocked {
         parts.join(", ")
     }
 
-    /// The line a waiting job shows.
-    pub fn waiting_line(&self, now: f64) -> String {
+    /// The line a waiting job shows; the seconds so far are added where it
+    /// is shown, from `since`, not saved here.
+    pub fn waiting_line(&self) -> String {
         format!(
-            "waiting on {} (its build fails there; retried when the file changes or its claimer says ready; {} so far)",
-            self.whom(),
-            crate::estimate::human(now - self.since)
+            "waiting on {} (its build fails there; retried when the file changes or its claimer says ready)",
+            self.whom()
         )
     }
 }
@@ -172,6 +177,7 @@ impl Job {
             attempts: 0,
             cancel: false,
             waiting: None,
+            waiting_since: None,
             solo: false,
             rebuilt: false,
             fingerprint: None,
@@ -201,6 +207,8 @@ impl Job {
         self.batch = None;
         self.running_since = None;
         self.overdue = None;
+        self.waiting = None;
+        self.waiting_since = None;
     }
 
     /// Ends the job with an exit as said and the code if there was one.
@@ -213,6 +221,7 @@ impl Job {
         }
         self.finished = Some(now);
         self.waiting = None;
+        self.waiting_since = None;
         self.blocked = None;
     }
 }

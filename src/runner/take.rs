@@ -44,7 +44,7 @@ impl Runner {
             exts: &self.exts,
         };
         let p = plan::plan(lane, &ctx);
-        self.say_waiting(lane, &jobs, &p.waiting, &decisions, &first);
+        self.say_waiting(lane, &jobs, &p.waiting, &decisions, &first, t);
         let action = p.action?;
         let batch = self.store.next_batch(&g);
         let batch = batch
@@ -67,6 +67,7 @@ impl Runner {
             let Some(why) = j.blocked.as_ref().and_then(|b| prebuild::freed(self, b, claims)) else { continue };
             j.blocked = None;
             j.waiting = None;
+            j.waiting_since = None;
             j.notes.push(why);
             self.write_job(j);
         }
@@ -81,6 +82,7 @@ impl Runner {
         waiting: &[(String, String)],
         decisions: &BTreeMap<String, Decision>,
         first: &BTreeSet<String>,
+        now: f64,
     ) {
         let waiting: BTreeMap<&str, &str> = waiting.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         for j in plan::order(jobs, &self.rules, first) {
@@ -90,6 +92,14 @@ impl Runner {
             let w = waiting.get(j.ticket.as_str()).map(|s| s.to_string());
             if j.waiting != w {
                 let mut j = j.clone();
+                // The wait's start is kept while the wait continues, so the
+                // file is written only when the reason changes, not as the
+                // seconds pass; the seconds are added where the line is shown.
+                j.waiting_since = match (&j.waiting, &w) {
+                    (None, Some(_)) => Some(now),
+                    (_, None) => None,
+                    (Some(_), Some(_)) => Some(j.waiting_since.unwrap_or(now)),
+                };
                 j.waiting = w;
                 self.write_job(&j);
             }
@@ -110,6 +120,7 @@ impl Runner {
             j.started.get_or_insert(t);
             j.batch = Some(batch.to_string());
             j.waiting = None;
+            j.waiting_since = None;
             if !self.write_job(&j) {
                 return false;
             }

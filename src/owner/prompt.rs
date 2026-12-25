@@ -86,15 +86,15 @@ pub fn sanitize(text: &str, max: usize) -> String {
     }
 }
 
-/// An agent's name as the owner may be shown it: letters, digits, `_`,
-/// `-` and `.`, 1 to 32 of them; anything else is refused.
+/// An agent's name: letters, digits, `_`, `-` and `.`, 1 to 32 of them;
+/// anything else is refused. A name is also a file name (the notices
+/// folder), so every command checks it, not only the asking ones: a name
+/// that could point outside the state folder is refused here, once.
 pub fn agent_name(name: &str) -> Result<String, String> {
     let ok =
         !name.is_empty() && name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
     match ok {
         true => Ok(name.to_string()),
-        false => {
-            Err(format!("agent name {:?}: an asking agent's name is 1 to 32 of A-Z a-z 0-9 _ - .", sanitize(name, 40)))
-        }
+        false => Err(format!("agent name {:?}: a name is 1 to 32 of A-Z a-z 0-9 _ - .", sanitize(name, 40))),
     }
 }

@@ -54,12 +54,12 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
                                  queue a job; prints its ticket first, then its ETA;
                                  --expect: how long it takes, when you know it is long
   {c} wait TICKET [--timeout S]  wait for it; its result; exits with its code
-  {c} result TICKET              its result now (status, exit, log, files, notes)
+  {c} result TICKET [--json]     its result now (status, exit, log, files, notes)
   {c} log TICKET                 its whole log
   {c} cancel TICKET              drop it, or stop it if running
-  {c} board                      hold, runner, claims, requests, running, queued with ETAs, recent
+  {c} board [--json]             hold, runner, claims, requests, running, queued with ETAs, recent
   {c} kinds                      the job kinds in the config
-  {c} notices --agent NAME       your files found not ready, released claims, decided requests, overdue or stopped jobs (read once)
+  {c} notices --agent NAME [--all] your news not yet seen; --all: the whole archive kept
   {c} priority AGENT [--for 30m] the owner: AGENT's jobs start first (ends by itself)
   {c} priority --agent ME --for 30m --why WHY   an agent asks the owner for its own priority
   {c} priority off [AGENT]       the owner ends it; an agent may end its own (--agent NAME)
@@ -73,7 +73,7 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
   {c} ready --agent NAME [PATHS] your files there are whole: builds may read them
   {c} unready --agent NAME [PATHS]
   {c} release --agent NAME [PATHS]   drop claims (all, and your plan, with no paths)
-  {c} claims [--stale]           who claims what; --stale: when each would be released
+  {c} claims [--stale] [--json]  who claims what; --stale: when each would be released
   {c} fingerprint KIND|BINARY    a binary's sources now and its last build (cargo)
   {c} run                        the runner (started by submit when none runs)
   {c} prune                      drop logs past the config's age (collected files stay)"
@@ -224,8 +224,15 @@ pub fn dispatch(
             cli::wait(store, &t, timeout)
         }
         "result" => {
+            let json = args.iter().any(|a| a == "--json");
+            args.retain(|a| a != "--json");
             let job = store.job(ticket(&args)?).ok_or("no such ticket")?;
-            Ok((cli::result_text(&job, now()), if job.status.done() { cli::exit_of(&job) } else { 3 }))
+            let text = match json {
+                true => serde_json::to_string_pretty(&job)
+                    .map_err(|e| format!("could not write the result as JSON: {e}"))?,
+                false => cli::result_text(&job, now()),
+            };
+            Ok((text, if job.status.done() { cli::exit_of(&job) } else { 3 }))
         }
         "log" => {
             let job = store.job(ticket(&args)?).ok_or("no such ticket")?;
@@ -241,7 +248,7 @@ pub fn dispatch(
         }
         "requests" => ok(crate::owner::list(store, now())),
         "approve" | "refuse" => {
-            let caller = cli::asker(&mut args);
+            let caller = cli::asker(&mut args)?;
             let why = cli::take_flag(&mut args, "--why");
             let id =
                 args.first().ok_or_else(|| format!("{} {command} ID ({} requests lists them)", cmd(), cmd()))?.clone();
@@ -249,10 +256,15 @@ pub fn dispatch(
             ok(crate::owner::decide(&gate, &id, command == "approve", why, caller, &replay)?)
         }
         "notices" => {
+            let all = args.iter().any(|a| a == "--all");
             let who = cli::agent(&mut args)?;
-            let text = crate::notices::all_for(store, &who);
+            let text = match all {
+                true => crate::notices::archive_for(store, &who),
+                false => crate::notices::all_for(store, &who),
+            };
             ok(if text.is_empty() { format!("no notices for {who}") } else { text })
         }
+        "board" if args.iter().any(|a| a == "--json") => ok(board::render_json(store, rules, now())),
         "board" => ok(board::render(store, rules, env.exts, now())),
         "kinds" => ok(rules
             .kinds
@@ -274,6 +286,7 @@ pub fn dispatch(
         "claims" if args.iter().any(|a| a == "--stale") => {
             ok(crate::claims::stale::report(store, root, &rules.claims, now()))
         }
+        "claims" if args.iter().any(|a| a == "--json") => ok(cli_claims::list_json(store)),
         "claims" => ok(cli_claims::list(store)),
         "fingerprint" => ok(cli_claims::show_fingerprint(store, rules, root, ticket(&args)?)?),
         _ => {

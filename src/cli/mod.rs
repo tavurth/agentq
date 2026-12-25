@@ -30,12 +30,18 @@ pub fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
 
 /// `--agent NAME`, else the environment's `{PREFIX}_AGENT`.
 pub fn agent(args: &mut Vec<String>) -> Result<String, String> {
-    asker(args).ok_or_else(|| format!("say who you are: --agent NAME (or {})", env_var("AGENT")))
+    asker(args)?.ok_or_else(|| format!("say who you are: --agent NAME (or {})", env_var("AGENT")))
 }
 
-/// The agent a command comes from, if it says (`--agent`, or the environment).
-pub fn asker(args: &mut Vec<String>) -> Option<String> {
-    take_flag(args, "--agent").or_else(|| env("AGENT")).filter(|a| !a.trim().is_empty())
+/// The agent a command comes from, if it says (`--agent`, or the
+/// environment), its name checked by `agent_name`: a name is also a file
+/// name (notices/), so one that could point outside the state folder is
+/// refused here, for every command.
+pub fn asker(args: &mut Vec<String>) -> Result<Option<String>, String> {
+    match take_flag(args, "--agent").or_else(|| env("AGENT")).filter(|a| !a.trim().is_empty()) {
+        Some(a) => Ok(Some(crate::owner::prompt::agent_name(&a)?)),
+        None => Ok(None),
+    }
 }
 
 /// `flag VALUE` when there is a value, for a command line replayed later.
@@ -170,7 +176,8 @@ pub fn result_text(job: &Job, now: f64) -> String {
         s.push_str(&format!("\n{ext}: {p}"));
     }
     if let Some(w) = &job.waiting {
-        s.push_str(&format!("\nwaiting: {w}"));
+        let so_far = job.waiting_since.map(|s| format!(" ({} so far)", human(now - s))).unwrap_or_default();
+        s.push_str(&format!("\nwaiting: {w}{so_far}"));
     }
     if !job.notes.is_empty() {
         s.push_str("\nnotes:");
@@ -242,7 +249,7 @@ pub fn cancel(store: &Store, ticket: &str) -> Result<String, String> {
 /// `hold [--reason WHY]`: nothing new starts in the held lanes; gated
 /// when the config says (`owner.gated` holds `hold`).
 pub fn hold(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String, String> {
-    let asker = asker(&mut args);
+    let asker = asker(&mut args)?;
     let reason = take_flag(&mut args, "--reason").unwrap_or_else(|| match args.is_empty() {
         true => "held".into(),
         false => args.join(" "),
@@ -268,7 +275,7 @@ pub fn hold(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String,
 
 /// `go`: lifts the hold; gated when the config says (`go`).
 pub fn go(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String, String> {
-    let asker = asker(&mut args);
+    let asker = asker(&mut args)?;
     let mut replay = vec!["go".to_string()];
     replay.extend(flag_words("--agent", asker.as_ref()));
     gate.allow(&Ask { action: "go".into(), agent: asker, facts: "lift the hold".into(), words: None, replay })?;

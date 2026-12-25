@@ -27,19 +27,30 @@ pub fn key(job: &Job, rules: &Rules) -> String {
     }
 }
 
-/// The mean of the last runs of the kind on the same key, else of the
+/// The middle value of a list (of two middles, their mean): one slow run
+/// on a busy machine does not move it the way it moves a mean.
+pub fn median(secs: &mut [f64]) -> f64 {
+    secs.sort_by(|a, b| a.total_cmp(b));
+    let mid = secs.len() / 2;
+    match secs.len() % 2 {
+        1 => secs[mid],
+        _ => (secs[mid - 1] + secs[mid]) / 2.0,
+    }
+}
+
+/// The median of the last runs of the kind on the same key, else of the
 /// kind, else the kind's guess.
 pub fn estimate(kind: &str, key: &str, timings: &[Timing], rules: &Rules) -> Estimate {
     let n = rules.runner.estimate_history.max(1);
-    let mean = |pick: &dyn Fn(&Timing) -> bool| {
-        let last: Vec<f64> = timings.iter().rev().filter(|t| pick(t)).take(n).map(|t| t.secs).collect();
-        (!last.is_empty()).then(|| (last.iter().sum::<f64>() / last.len() as f64, last.len()))
+    let median_of = |pick: &dyn Fn(&Timing) -> bool| {
+        let mut last: Vec<f64> = timings.iter().rev().filter(|t| pick(t)).take(n).map(|t| t.secs).collect();
+        (!last.is_empty()).then(|| (median(&mut last), last.len()))
     };
-    if let Some((s, c)) = mean(&|t| t.kind == kind && t.key == key && !key.is_empty()) {
-        return Estimate { secs: s, from: format!("{c} past runs of {kind} on {key}") };
+    if let Some((s, c)) = median_of(&|t| t.kind == kind && t.key == key && !key.is_empty()) {
+        return Estimate { secs: s, from: format!("median of {c} past runs of {kind} on {key}") };
     }
-    if let Some((s, c)) = mean(&|t| t.kind == kind) {
-        return Estimate { secs: s, from: format!("{c} past runs of {kind}") };
+    if let Some((s, c)) = median_of(&|t| t.kind == kind) {
+        return Estimate { secs: s, from: format!("median of {c} past runs of {kind}") };
     }
     let guess = rules.kinds.get(kind).map_or(60, |k| k.estimate_s()) as f64;
     Estimate { secs: guess, from: format!("the guess for {kind} in the config, never timed") }

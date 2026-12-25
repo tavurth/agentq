@@ -39,6 +39,20 @@ pub fn render(store: &Store, rules: &Rules, exts: &[Box<dyn Extension>], now: f6
     s
 }
 
+/// `board --json`: the board's state as JSON, for an agent to read rather
+/// than parse the text.
+pub fn render_json(store: &Store, rules: &Rules, now: f64) -> String {
+    let body = serde_json::json!({
+        "now": now,
+        "hold": store.hold(rules.hold.max_s, now),
+        "runner": crate::runner::running(store),
+        "claims": Claims::load(store),
+        "priority": crate::priority::Grants::load(store),
+        "jobs": store.jobs(),
+    });
+    serde_json::to_string_pretty(&body).unwrap_or_else(|e| format!("could not write the board as JSON: {e}"))
+}
+
 /// One claimed file's error and the jobs it holds.
 struct Breaking {
     message: String,
@@ -141,7 +155,8 @@ fn queued_section(s: &mut String, store: &Store, jobs: &[Job], timings: &[Timing
             human(est.secs)
         );
         if let Some(w) = &j.waiting {
-            let _ = writeln!(s, "        {w}");
+            let so_far = j.waiting_since.map(|s| format!(" ({} so far)", human(now - s))).unwrap_or_default();
+            let _ = writeln!(s, "        {w}{so_far}");
         }
     }
 }

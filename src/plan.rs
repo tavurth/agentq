@@ -203,7 +203,7 @@ impl Ctx<'_> {
                 blocking.join(", ")
             )));
         }
-        Gate::Wait(format!("waiting on {}, {waited} s of {limit} s", blocking.join(", ")))
+        Gate::Wait(format!("waiting on {} (starts anyway after {limit} s)", blocking.join(", ")))
     }
 
     /// Neither agent has a file not ready (claimed unready, or found so) in
@@ -245,7 +245,7 @@ pub fn plan(lane: &str, ctx: &Ctx) -> Plan {
             continue;
         }
         if let Some(b) = &j.blocked {
-            out.waiting.push((j.ticket.clone(), b.waiting_line(ctx.now)));
+            out.waiting.push((j.ticket.clone(), b.waiting_line()));
             continue;
         }
         let builds = step(j, ctx.rules, ctx.decisions).is_some_and(|(_, b)| b);

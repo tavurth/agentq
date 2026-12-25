@@ -213,3 +213,63 @@ fn a_real_check_of_others_changed_files_holds_the_batch_once_a_state() {
     assert_eq!(job(&r, &t).status, Status::Passed);
     assert_eq!(calls.lock().unwrap().iter().filter(|c| c.program == "nice").count(), 2, "a new state, checked again");
 }
+
+#[test]
+fn brackets_ignore_strings_and_comments() {
+    assert_eq!(readiness::brackets("fn f() { let s = \"{\"; }"), None);
+    assert_eq!(readiness::brackets("# a comment with (\nlet x = [1, 2];"), None);
+    assert_eq!(readiness::brackets("let u = \"http://example\"; // ("), None);
+    assert_eq!(readiness::brackets("let c = '}';"), None);
+    assert_eq!(readiness::brackets("(\n)"), None);
+    assert!(readiness::brackets("let x = (1;").unwrap().contains("never closed"));
+    assert!(readiness::brackets("a ) b").unwrap().contains("closes nothing"));
+}
+
+#[test]
+fn brackets_ignore_block_comments() {
+    assert_eq!(readiness::brackets("/* { */ let x = 1;"), None);
+    assert_eq!(readiness::brackets("/*\n{\n*/ let x = [1];"), None);
+    assert_eq!(readiness::brackets("let x = 1; /* }"), None, "an unclosed comment hides no brackets");
+    assert!(readiness::brackets("/* ok */ let x = (1;").unwrap().contains("never closed"));
+}
+
+#[test]
+fn a_configured_parser_marks_its_files_not_ready() {
+    let s = scratch("ready_parser");
+    let store = agentq::store::Store::open(&s.root.join("q")).unwrap();
+    fs::write(s.root.join("crates/a/src/lib.py"), "BROKEN\n").unwrap();
+    fs::write(s.root.join("crates/a/src/other.py"), "fine\n").unwrap();
+    let mut rules = readiness::ReadyRules { quiet_s: 0, ..Default::default() }; // no quiet blocks: the faults alone
+    rules.parsers.insert(
+        "py".into(),
+        vec!["sh".into(), "-c".into(), "! grep -q BROKEN \"$1\"".into(), "sh".into(), "{file}".into()],
+    );
+    let files = vec!["crates/a/src/lib.py".to_string(), "crates/a/src/other.py".to_string()];
+    let blocks = readiness::assess(&store, &s.root, &files, &Claims::default(), &rules, now());
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].path, "crates/a/src/lib.py");
+    assert!(blocks[0].why.starts_with("parser:"), "{}", blocks[0].why);
+    assert!(blocks[0].is_fault(), "a parser fault is told to its owner");
+
+    // A parser that cannot start lets the files through, with a warning.
+    let mut rules = readiness::ReadyRules { quiet_s: 0, ..Default::default() };
+    rules.parsers.insert("py".into(), vec!["no-such-parser-xyz".into()]);
+    let blocks = readiness::assess(&store, &s.root, &files, &Claims::default(), &rules, now());
+    assert!(blocks.is_empty(), "{blocks:?}");
+}
+
+#[test]
+fn the_parsers_config_loads_from_toml() {
+    let dir = std::env::temp_dir().join(format!("agentq_parsers_toml_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("agentq.toml");
+    fs::write(
+        &path,
+        "[kinds.run]\nmode = \"script\"\ncommand = [\"{args}\"]\n\n[readiness.parsers]\npy = [\"python3\", \"-m\", \"py_compile\", \"{file}\"]\n",
+    )
+    .unwrap();
+    let rules = agentq::config::Rules::load(&path).unwrap();
+    assert_eq!(rules.readiness.parsers["py"], vec!["python3", "-m", "py_compile", "{file}"]);
+    assert_eq!(rules.readiness.parser_timeout_s, 30, "the default timeout");
+    let _ = fs::remove_dir_all(&dir);
+}
