@@ -33,7 +33,13 @@ fn connect(path: &Path, owner: u32) -> Result<Option<UnixStream>, String> {
     Ok(Some(stream))
 }
 
-fn exchange(mut stream: UnixStream, request: &Request, timeout: Duration) -> Result<Reply, String> {
+fn exchange(
+    mut stream: UnixStream,
+    request: &Request,
+    timeout: Duration,
+    path: &Path,
+    owner: u32,
+) -> Result<Reply, String> {
     let bytes = serde_json::to_vec(request).map_err(|e| e.to_string())?;
     if bytes.len() > MAX_REQUEST {
         return Err("agentq command exceeds the control request limit of 1 MiB".into());
@@ -42,8 +48,26 @@ fn exchange(mut stream: UnixStream, request: &Request, timeout: Duration) -> Res
     stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
     let uncertain = |e| format!("runner connection lost ({e}). Check the board before retrying");
     send(&mut stream, &bytes).map_err(uncertain)?;
-    let data = receive(&mut stream, u32::MAX as usize).map_err(uncertain)?;
-    serde_json::from_slice(&data).map_err(|e| format!("invalid control response: {e}"))
+    let mut read = || -> Result<Reply, String> {
+        let data = receive(&mut stream, u32::MAX as usize).map_err(uncertain)?;
+        serde_json::from_slice(&data).map_err(|e| format!("invalid control response: {e}"))
+    };
+    let response = read()?;
+    if request.check_key.is_some()
+        && let Ok((tip, -127)) = &response
+    {
+        eprintln!("{tip}");
+        return read();
+    }
+    // Older workers reject this optional field before dispatch. Only
+    // retry that explicit rejection, never an ambiguous transport error.
+    if request.check_key.is_some() && matches!(&response, Err(e) if e.starts_with("unknown field `check_key`")) {
+        let socket = connect(path, owner)?.ok_or("worker stopped")?;
+        let mut legacy = request.clone();
+        legacy.check_key = None;
+        return exchange(socket, &legacy, timeout, path, owner);
+    }
+    Ok(response)
 }
 
 pub(crate) fn forward(
@@ -111,12 +135,13 @@ pub(crate) fn forward(
         command: command.into(),
         args: args.to_vec(),
         agent: env("AGENT"),
+        check_key: reminder::key(command, args),
     };
     let timeout = Duration::from_secs(rules.owner.prompt_timeout_s.saturating_add(60));
     // The server does not keep a connection or thread across an indefinite
     // wait. Only read-only timeout responses can be repeated.
     if command != "wait" {
-        let answer = exchange(stream, &request, timeout)?;
+        let answer = exchange(stream, &request, timeout, &path, owner)?;
         if command == "stop" && answer.is_ok() {
             let until = Instant::now() + IO_TIMEOUT;
             let store = Store::at(&state);
@@ -137,14 +162,26 @@ pub(crate) fn forward(
     if limit.is_some_and(|s| !s.is_finite()) {
         return Err("wait timeout must be finite".into());
     }
+    let progress = request.args.iter().any(|arg| arg == "--progress");
+    request.args.retain(|arg| arg != "--progress");
+    let base = request.args.len();
+    let mut token = String::new();
     let started = Instant::now();
     let mut stream = stream;
     loop {
         let left = limit.map(|s| s - started.elapsed().as_secs_f64()).unwrap_or(5.0);
+        if progress && (token.is_empty() || left > 0.) {
+            request.args.extend(["--progress-token".into(), token.clone()]);
+        }
         request.args.extend(["--timeout".into(), left.clamp(0.0, 5.0).to_string()]);
         let inode = path.symlink_metadata().ok().map(|m| m.ino());
-        let answer = exchange(stream, &request, timeout)?;
+        let answer = exchange(stream, &request, timeout, &path, owner)?;
+        request.check_key = None;
         match answer {
+            Ok((line, -126)) if progress => {
+                token = blake3::hash(line.as_bytes()).to_hex().to_string();
+                eprintln!("{line}");
+            }
             Ok((_, -125)) => {
                 // A graceful replacement must close the old socket before
                 // the new runner can acquire the queue. Do not autostart a
@@ -162,7 +199,7 @@ pub(crate) fn forward(
             Ok((_, -124)) => (),
             _ => return Ok(Some(answer)),
         }
-        request.args.truncate(request.args.len() - 2);
+        request.args.truncate(base);
         stream = connect(&path, owner)?.ok_or("runner stopped while waiting, repeat the wait")?;
     }
 }

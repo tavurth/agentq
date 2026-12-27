@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! agentq: one job queue for many coding agents sharing one machine.
 //! Requests live in JSON files or redb in the project's state folder. One
 //! runner merges and runs them in lanes; agents claim the files they edit
@@ -31,6 +33,7 @@ pub mod priority;
 pub mod readiness;
 pub mod resources;
 pub mod runner;
+pub mod simulation;
 pub mod socket;
 pub mod store;
 pub mod switch;

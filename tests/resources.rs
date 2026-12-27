@@ -86,3 +86,52 @@ fn reservations_cross_projects_and_drop_on_failure() {
     assert!(peer.tick("main"));
     assert_eq!(job(&peer, &pending).status, Status::Passed);
 }
+
+#[test]
+fn learning_is_opt_in_and_the_admitted_cost_is_fixed_until_completion() {
+    let s = scratch("learn_admission");
+    let config = format!("{CONFIG}\n[resources]\nmemory = '4 MiB'\nmeasure = true");
+    let rules = Rules::parse(&config, "test").unwrap();
+    let (observer, _) = runner(&s, rules, Box::new(|_| Exit::Code(0)));
+    let mut history: Vec<_> = (1..=3)
+        .map(|n| {
+            serde_json::json!({
+                "tickets":[format!("t{n}")],"kind":"lint","finished":1.0,"program":"lint",
+                "samples":1,"cpu_percent":1.0,"rss_bytes":67108864
+            })
+        })
+        .collect();
+    // A legacy observation without attribution remains visible.
+    history.push(serde_json::json!({"tickets":["t4"],"finished":2.0,"program":"old",
+        "samples":1,"cpu_percent":500.0,"rss_bytes":60000}));
+    let path = observer.store.path("resource_peaks.json");
+    std::fs::write(&path, serde_json::to_vec(&history).unwrap()).unwrap();
+    let json = |r: &agentq::runner::Runner| -> serde_json::Value {
+        serde_json::from_str(&report(&r.store, &r.rules, true).unwrap()).unwrap()
+    };
+    let view = json(&observer);
+    let lint = &view["recommendations"]["lint"];
+    assert_eq!(lint["observed_p90"]["tickets"], 3);
+    assert_eq!(lint["recommended"]["memory"], 4 << 20);
+    assert_eq!(lint["effective"]["memory"], 0);
+    let learned = Rules::parse(&config.replace("measure", "learn"), "test").unwrap();
+    let (peer, _) = runner(&s, learned.clone(), Box::new(|_| Exit::Code(0)));
+    let (r, _) = runner(
+        &s,
+        learned,
+        Box::new(move |_| {
+            let before = json(&peer);
+            assert_eq!(before["measure"], true);
+            assert_eq!(before["reserved"]["memory"], 4 << 20);
+            std::fs::write(&path, "[]").unwrap();
+            let after = json(&peer);
+            assert_eq!(after["recommendations"]["lint"]["effective"]["memory"], 0);
+            assert_eq!(after["reserved"]["memory"], 4 << 20);
+            Exit::Code(0)
+        }),
+    );
+    let ticket = submit(&r, "A", &["lint"], None);
+    assert!(r.tick("main"));
+    assert_eq!(job(&r, &ticket).status, Status::Passed);
+    assert_eq!(json(&r)["reserved"]["memory"], 0);
+}

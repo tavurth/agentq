@@ -5,6 +5,7 @@
 mod activity;
 mod config;
 mod coordinator;
+mod learning;
 mod machine;
 mod usage;
 pub(crate) use usage::executor;
@@ -33,24 +34,27 @@ struct Reservation {
 }
 
 impl Reservation {
-    fn new(store: &Store, rules: &Rules, jobs: &[Job], tickets: Vec<String>) -> Self {
-        let request = jobs
-            .iter()
-            .filter(|j| tickets.contains(&j.ticket))
-            .filter_map(|j| rules.kinds.get(&j.kind))
-            .map(Request::from_kind)
-            .fold(Request::default(), Request::merge);
+    fn new(store: &Store, jobs: &[Job], tickets: Vec<String>, cost: impl Fn(&Job) -> Request) -> Self {
+        let request =
+            jobs.iter().filter(|j| tickets.contains(&j.ticket)).map(cost).fold(Request::default(), Request::merge);
         Self { project: store.root.display().to_string(), tickets, request }
     }
 }
 
-fn local(store: &Store, rules: &Rules) -> Vec<Reservation> {
+fn local(store: &Store, rules: &Rules, cap: &Capacity) -> Vec<Reservation> {
     let mut groups = BTreeMap::<_, Vec<String>>::new();
     let pending = store.pending();
     for j in pending.iter().filter(|j| j.status.active()) {
         groups.entry(j.batch.as_ref().unwrap_or(&j.ticket)).or_default().push(j.ticket.clone());
     }
-    groups.into_values().map(|tickets| Reservation::new(store, rules, &pending, tickets)).collect()
+    groups
+        .into_values()
+        .map(|tickets| {
+            Reservation::new(store, &pending, tickets, |j| {
+                rules.kinds.get(&j.kind).map(|k| cap.declared(k)).unwrap_or_default()
+            })
+        })
+        .collect()
 }
 
 fn total(items: &[Reservation]) -> Request {
@@ -71,10 +75,20 @@ impl Capacity {
             (cap, n) => Some(n.unwrap_or(cap).min(cap)),
         };
         Self {
-            cpu: b.cpu.unwrap_or(machine.cpu).min(machine.cpu).saturating_sub(b.reserve_cpu),
+            cpu: b.cpu.unwrap_or(machine.cpu).min(machine.cpu).saturating_sub(b.reserve_cpu).max(1),
             memory: memory.map(|m| m.saturating_sub(b.reserve_memory)),
             available_memory: machine.available_memory.map(|m| m.saturating_sub(b.reserve_memory)),
         }
+    }
+
+    /// A worker count is only a concurrency hint. An explicit resource
+    /// request remains a hard minimum, even on a smaller machine.
+    fn declared(&self, kind: &Kind) -> Request {
+        let mut request = Request::from_kind(kind);
+        if kind.resources.is_none() {
+            request.cpu = request.cpu.min(self.cpu);
+        }
+        request
     }
 
     /// Avoid charging allocated memory twice. Total reservations must fit
@@ -103,18 +117,21 @@ fn enabled(rules: &Rules) -> bool {
     rules.resources.is_some() || rules.kinds.values().any(|k| k.resources.is_some())
 }
 
-fn pool(rules: &Rules) -> Result<Option<Pool>, String> {
+// Freeze the admitted cost in a lease when learning, including for one
+// project. A later observation must not resize an active reservation.
+fn pool(store: &Store, rules: &Rules) -> Result<Option<Pool>, String> {
     rules
         .resources
         .as_ref()
-        .and_then(|b| b.coordinator.as_deref())
+        .and_then(|b| b.coordinator.clone().or_else(|| b.learn.then(|| store.path("resource_leases"))))
+        .as_deref()
         .map(Pool::open)
         .transpose()
         .map_err(|e| format!("shared resource coordinator: {e}"))
 }
 
-fn reservations(store: &Store, rules: &Rules, pool: Option<&Pool>) -> Vec<Reservation> {
-    pool.map_or_else(|| local(store, rules), |p| p.reservations.clone())
+fn reservations(store: &Store, rules: &Rules, cap: &Capacity, pool: Option<&Pool>) -> Vec<Reservation> {
+    pool.map_or_else(|| local(store, rules, cap), |p| p.reservations.clone())
 }
 
 fn heavy(kind: &Kind, need: Request) -> bool {
@@ -149,7 +166,7 @@ pub(crate) fn admit(lane: &str, ctx: &Ctx, store: &Store, interactive: bool) -> 
     if plan.action.is_none() || (!yielding && !enabled(ctx.rules)) {
         return (plan, None);
     }
-    let pool = match pool(ctx.rules) {
+    let pool = match pool(store, ctx.rules) {
         Ok(p) => p,
         Err(e) => {
             if let Some(action) = plan.action.take() {
@@ -158,8 +175,15 @@ pub(crate) fn admit(lane: &str, ctx: &Ctx, store: &Store, interactive: bool) -> 
             return (plan, None);
         }
     };
-    let used = total(&reservations(store, ctx.rules, pool.as_ref()));
     let cap = Capacity::from_machine(machine(), &ctx.rules.resources.clone().unwrap_or_default());
+    let used = total(&reservations(store, ctx.rules, &cap, pool.as_ref()));
+    let learn = ctx.rules.resources.as_ref().is_some_and(|b| b.learn);
+    let history = learn.then(|| learning::current(store));
+    let cost = |j: &Job| {
+        let declared = cap.declared(&ctx.rules.kinds[&j.kind]);
+        let estimate = history.as_ref().and_then(|h| h.get(&j.kind)).copied();
+        learning::Cost::new(declared, estimate, &cap, learn)
+    };
     let waiting: BTreeSet<_> = plan.waiting.iter().map(|(ticket, _)| ticket).collect();
     let mut blocked = BTreeMap::new();
     for job in
@@ -170,12 +194,13 @@ pub(crate) fn admit(lane: &str, ctx: &Ctx, store: &Store, interactive: bool) -> 
             continue;
         }
         let kind = &ctx.rules.kinds[&job.kind];
-        let need = Request::from_kind(kind);
-        let reason = if yielding && (builds || heavy(kind, need) || used.cpu > 0) {
-            Some(yield_reason(interactive).into())
-        } else {
-            cap.blocked(used, need)
-        };
+        let need = cost(job);
+        let reason =
+            if yielding && (builds || heavy(kind, need.effective.merge(Request::from_kind(kind))) || used.cpu > 0) {
+                Some(yield_reason(interactive).into())
+            } else {
+                need.blocked(&cap, used)
+            };
         if let Some(reason) = reason {
             blocked.insert(job.ticket.clone(), format!("resources: {reason}"));
         }
@@ -187,7 +212,7 @@ pub(crate) fn admit(lane: &str, ctx: &Ctx, store: &Store, interactive: bool) -> 
         plan.waiting.extend(blocked);
     }
     let (Some(pool), Some(action)) = (pool, &plan.action) else { return (plan, None) };
-    let item = Reservation::new(store, ctx.rules, ctx.jobs, action.tickets());
+    let item = Reservation::new(store, ctx.jobs, action.tickets(), |j| cost(j).effective);
     match pool.reserve(&item) {
         Ok(lease) => (plan, Some(lease)),
         Err(e) => {
@@ -202,18 +227,21 @@ pub(crate) fn admit(lane: &str, ctx: &Ctx, store: &Store, interactive: bool) -> 
 pub fn report(store: &Store, rules: &Rules, json: bool) -> Result<String, String> {
     let machine = machine();
     let cap = Capacity::from_machine(machine, &rules.resources.clone().unwrap_or_default());
-    let items = reservations(store, rules, pool(rules)?.as_ref());
+    let items = reservations(store, rules, &cap, pool(store, rules)?.as_ref());
     let used = total(&items);
     let manual = manual_yield(store);
     let runner = crate::runner::running(store);
     let interactive = activity::detect(rules, runner);
     let live = usage::live(runner);
     let peaks = usage::history(store)?;
-    let measure = rules.resources.as_ref().is_some_and(|b| b.measure);
+    let learn = rules.resources.as_ref().is_some_and(|b| b.learn);
+    let measure = learn || rules.resources.as_ref().is_some_and(|b| b.measure);
+    let costs = learning::costs(rules, &cap, &learning::estimates(&peaks));
     if json {
         return Ok(serde_json::json!({"enabled":enabled(rules),"machine":machine,"capacity":cap,"reserved":used,
             "reservations":items,"manual_yield":manual,"interactive":interactive,
-            "runner":live.as_ref().map(|(r,_)|r),"children":live.as_ref().map(|(_,j)|j),"measure":measure,"sampled_peaks":peaks})
+            "runner":live.as_ref().map(|(r,_)|r),"children":live.as_ref().map(|(_,j)|j),"measure":measure,"sampled_peaks":peaks,
+            "learn":learn,"recommendations":costs})
         .to_string());
     }
     let show = |n: Option<u64>| n.map_or("unknown".to_string(), |m| format!("{:.1} GiB", m as f64 / 1073741824.0));
@@ -228,6 +256,20 @@ pub fn report(store: &Store, rules: &Rules, json: bool) -> Result<String, String
             j.cpu_percent,
             j.rss_bytes >> 20
         ));
+    }
+    if measure || !peaks.is_empty() {
+        s.push_str(&format!("\nlearning: {learn}, recommended reservations:"));
+        for (name, cost) in costs {
+            let n = cost.observed_p90.map_or(0, |p| p.tickets);
+            s.push_str(&format!(
+                "\n  {name}: {} CPUs, {} MiB ({} sampled tickets, using {} CPUs, {} MiB)",
+                cost.recommended.cpu,
+                cost.recommended.memory.div_ceil(1 << 20),
+                n,
+                cost.effective.cpu,
+                cost.effective.memory.div_ceil(1 << 20)
+            ));
+        }
     }
     if !peaks.is_empty() {
         s.push_str("\nrecent sampled peaks:");
@@ -262,6 +304,19 @@ pub fn report(store: &Store, rules: &Rules, json: bool) -> Result<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn smaller_machines_clamp_reserves_and_hints_but_preserve_explicit_minima() {
+        let b = Budget { reserve_cpu: 4, ..Budget::default() };
+        let m = Machine { cpu: 2, memory: None, available_memory: None, load_1m: None };
+        let cap = Capacity::from_machine(m, &b);
+        assert_eq!(cap.cpu, 1);
+        let rules = Rules::parse("[kinds.filter]\nmode='script'\ncommand=['cat']\njobs=4", "test").unwrap();
+        let mut kind = rules.kinds["filter"].clone();
+        assert_eq!(cap.declared(&kind).cpu, 1);
+        kind.resources = Some(Request { cpu: 4, ..Request::default() });
+        assert_eq!(cap.declared(&kind).cpu, 4);
+    }
+
     #[test]
     fn exclusive_gpu_heavy_disk_and_headroom_are_independent() {
         let b = Budget { reserve_cpu: 2, reserve_memory: 128, ..Budget::default() };

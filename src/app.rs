@@ -42,10 +42,12 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
   {c} submit --agent NAME [--needs built|any|crates=A,B|fingerprint=H] [--expect 20m] KIND [ARGS]
                                  queue a job; prints its ticket first, then its ETA;
                                  --expect: how long it takes, when you know it is long
-  {c} wait TICKET [--timeout S]  wait for it; its result; exits with its code
+  {c} wait TICKET [--progress] [--timeout S]  changes on stderr, final result and exit code
   {c} result TICKET [--json]     its result now (status, exit, log, files, notes)
   {c} log TICKET                 its whole log
   {c} cancel TICKET              drop it, or stop it if running
+  {c} remote HOST --project NAME COMMAND [ARGS]   use a Unix worker over SSH
+  {c} replay --simulate [--slots N] [--cpu N] [--memory-mib N] [--policy priority|fifo|shortest]
   {c} board [--json]             hold, runner, claims, requests, running, queued with ETAs, recent
   {c} kinds                      the job kinds in the config
   {c} notices --agent NAME [--all] your news not yet seen; --all: the whole archive kept
@@ -270,11 +272,13 @@ pub fn dispatch(
                 .map(|t| t.parse::<f64>())
                 .transpose()
                 .map_err(|e| e.to_string())?;
+            let progress = args.iter().any(|s| s == "--progress");
+            args.retain(|s| s != "--progress");
             let t = ticket(&args)?.to_string();
             if store.job(&t).is_some_and(|j| !j.status.done()) {
                 cli::ensure_runner(store, root);
             }
-            cli::wait(store, &t, timeout)
+            cli::wait_with_progress(store, &t, timeout, progress.then_some(rules))
         }
         "result" => {
             let json = args.iter().any(|a| a == "--json");

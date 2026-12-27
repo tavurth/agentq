@@ -1,6 +1,6 @@
 [package]
 name = "agentq"
-description = "One job queue for many coding agents sharing one machine: lanes, file claims, merged cargo builds and an owner approval gate"
+description = "One job queue for many coding agents sharing one machine: resource budgets, workflows and an owner approval gate"
 version = "0.1.0"
 authors = ["Will Whitty (github.com/tavurth)"]
 edition = "2024"
@@ -26,7 +26,7 @@ default = ["rust"]
 # Readiness, tier 1: a changed Rust file parsed with syn, no build.
 rust = ["dep:syn"]
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
 # Source fingerprints of the binaries the runner builds.
 blake3 = "1.8"
 # Process liveness and process-group signals for the runner and its jobs.

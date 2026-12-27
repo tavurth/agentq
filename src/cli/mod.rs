@@ -231,6 +231,42 @@ pub fn exit_of(job: &Job) -> i32 {
 /// `wait TICKET [--timeout S]`: the result once done, with the job's exit
 /// ([`exit_of`]); 124 and the result so far when the timeout passes first.
 pub fn wait(store: &Store, ticket: &str, timeout: Option<f64>) -> Result<(String, i32), String> {
+    wait_with_progress(store, ticket, timeout, None)
+}
+
+/// A stable summary, with no elapsed time or command arguments. Read the
+/// pending index only, never the full board, history or system process list.
+pub(crate) fn progress(store: &Store, job: &Job, rules: &Rules) -> String {
+    let mut line = format!("{} {}", job.ticket, job.status.word());
+    if job.cancel {
+        line.push_str(" (cancelling)");
+    }
+    let hold = store.hold(rules.hold.max_s, now());
+    if let Some(hold) = &hold {
+        line.push_str(&format!(" | hold: {}", hold.reason));
+    }
+    if job.status == Status::Queued {
+        if let Some(why) = &job.waiting
+            && !hold.as_ref().is_some_and(|h| why.strip_prefix("held: ") == Some(h.reason.as_str()))
+        {
+            line.push_str(&format!(" | {why}"));
+        }
+        let pending = store.pending();
+        let active: Vec<_> = pending.iter().filter(|j| j.status.active()).map(|j| j.ticket.as_str()).collect();
+        if !active.is_empty() {
+            line.push_str(&format!(" | active: {}", active.join(", ")));
+        }
+    }
+    line.replace(['\n', '\r'], " ")
+}
+
+pub(crate) fn wait_with_progress(
+    store: &Store,
+    ticket: &str,
+    timeout: Option<f64>,
+    rules: Option<&Rules>,
+) -> Result<(String, i32), String> {
+    let mut previous = String::new();
     let start = now();
     loop {
         let job = store.job(ticket).ok_or_else(|| format!("no ticket {ticket}"))?;
@@ -239,6 +275,13 @@ pub fn wait(store: &Store, ticket: &str, timeout: Option<f64>) -> Result<(String
             // The waiter's own news: its files breaking others' jobs, its overdue jobs.
             text.push_str(&crate::limits::notices_for(store, &job.agent));
             return Ok((text, exit_of(&job)));
+        }
+        if let Some(rules) = rules {
+            let line = progress(store, &job, rules);
+            if previous != line {
+                eprintln!("{line}");
+                previous = line;
+            }
         }
         if timeout.is_some_and(|t| now() - start > t) {
             return Ok((

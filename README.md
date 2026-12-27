@@ -70,7 +70,14 @@ format 'sha256'", and with `net.git-fetch-with-cli` it fails with
 its local copy as SHA-1 either way. A plain `git clone` works (tested with
 git 2.55 and cargo 1.100).
 
-Needs Rust 1.97 or later, on macOS or Linux.
+Building from source needs Rust 1.97 or later. Run a worker on macOS or
+Linux, or [use a Windows, Linux or macOS client](docs/remote.md).
+A script-only installation can use `cargo install --path . --locked --no-default-features`.
+The installed executable needs the tools your project runs.
+
+Use [resource learning](docs/resources.md) to size reservations from sampled
+jobs. Compare [scheduling policies](docs/simulation.md) on recorded history
+before changing a live queue.
 
 ## Quick start
 
@@ -79,7 +86,7 @@ kind that queues any command line, and its state in `.agentq/` at the root of
 the enclosing git repository (or the current folder):
 
 ```sh
-agentq submit --agent ada run cargo test
+agentq submit --agent ada run python3 -m unittest
 ```
 
 For kinds of your own, write an `agentq.toml` in your project:
@@ -115,6 +122,11 @@ agentq claim --agent ada src/auth --next "test auth" --in 15m
 agentq unready --agent ada     # while a change spans several files
 agentq ready --agent ada       # when it is whole again
 ```
+
+For a long job, start `agentq wait TICKET --progress` once. Leave it open
+and reattach to that same terminal session. It reports changes to stderr
+and preserves the final result on stdout. Use `agentq why TICKET` for a
+one-off explanation. See [waiting and reminders](docs/control.md#waiting-and-reminders).
 
 Agents name themselves with `--agent NAME` or `AGENTQ_AGENT` (the prefix is
 configurable). `agentq help` lists every command.
@@ -315,6 +327,9 @@ name, may hold them under a hold whatever their lane, and may add commands
 (`[[bin]] name = "myq"`); set `project.command` to match.
 
 ## Platform status
+
+- Windows builds the SSH client. The local worker requires Unix process
+  groups and peer credentials. See [remote operation](docs/remote.md).
 
 - macOS and Linux: the queue is plain Rust over files and processes; CI
   runs the tests on both.

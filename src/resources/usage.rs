@@ -2,7 +2,6 @@
 //! groups while they run. The regular one-second watchdog supplies the clock.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
@@ -11,7 +10,7 @@ use crate::exec::{Exec, Exit, RealExec, RunSpec};
 use crate::store::{now, read_state, warned, write_json, Store};
 use serde::{Deserialize, Serialize};
 
-const FILE: &str = "resource_peaks.json";
+pub(super) const FILE: &str = "resource_peaks.json";
 const KEEP: usize = 128;
 
 #[derive(Default, Serialize)]
@@ -94,6 +93,10 @@ pub(super) fn live(pid: Option<i32>) -> Option<(Usage, Usage)> {
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Peak {
+    /// Successful, individually attributable commands only. Earlier records
+    /// predate this attribution and remain available for inspection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub tickets: Vec<String>,
     pub program: String,
     pub finished: f64,
@@ -107,12 +110,12 @@ pub(super) fn history(store: &Store) -> Result<Vec<Peak>, String> {
 }
 
 struct Meter {
-    path: PathBuf,
+    store: Store,
     running: Mutex<BTreeMap<i32, Peak>>,
 }
 
 impl Meter {
-    fn finish(&self, pid: i32) -> Result<(), String> {
+    fn finish(&self, pid: i32, passed: bool) -> Result<(), String> {
         // Serialize read-modify-write with other command completions.
         let mut running = self.running.lock().expect("resource sampler");
         let Some(mut item) = running.remove(&pid) else { return Ok(()) };
@@ -120,10 +123,14 @@ impl Meter {
             return Ok(());
         }
         item.finished = now();
-        let mut peaks: Vec<Peak> = read_state(&self.path, "sampled resource peaks")?;
+        if passed && let [ticket] = item.tickets.as_slice() {
+            item.kind = self.store.job(ticket).map(|job| job.kind);
+        }
+        let path = self.store.path(FILE);
+        let mut peaks: Vec<Peak> = read_state(&path, "sampled resource peaks")?;
         peaks.insert(0, item);
         peaks.truncate(KEEP);
-        write_json(&self.path, &peaks)
+        write_json(&path, &peaks)
     }
 }
 
@@ -142,7 +149,7 @@ impl Exec for Meter {
             self.running.lock().expect("resource sampler").insert(pid, Peak { tickets, program, ..Peak::default() });
         });
         if let Some(pid) = child {
-            warned(self.finish(pid));
+            warned(self.finish(pid, exit.passed()));
         }
         exit
     }
@@ -167,8 +174,8 @@ impl Exec for Meter {
 }
 
 pub(crate) fn executor(rules: &Rules, store: &Store) -> Box<dyn Exec> {
-    if rules.resources.as_ref().is_some_and(|b| b.measure) {
-        Box::new(Meter { path: store.path(FILE), running: Mutex::default() })
+    if rules.resources.as_ref().is_some_and(|b| b.measure || b.learn) {
+        Box::new(Meter { store: store.clone(), running: Mutex::default() })
     } else {
         Box::new(RealExec)
     }

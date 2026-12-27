@@ -75,6 +75,14 @@ impl Runner {
         let replay = |r: &crate::owner::requests::Request| crate::app::replay(&env, r);
         while !self.stop.load(Ordering::Relaxed) {
             let seen = wake.seen();
+            // A desktop availability check can contact the OS authentication
+            // service. Only probe for a live request. take_pending still
+            // rechecks it under the queue lock before opening a dialog.
+            let requests = crate::owner::requests::Requests::load(&self.store);
+            if !requests.pending().any(|r| r.until > now()) {
+                wake.wait(seen, poll);
+                continue;
+            }
             if !gate.approver.available() {
                 crate::owner::set_dialog(&self.store, Some(&format!("{} is not available here", gate.approver.name())));
                 wake.wait(seen, poll);

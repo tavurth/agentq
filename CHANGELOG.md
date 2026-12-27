@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added `wait --progress` and a quiet reminder for repeated ticket checks.
+
+- Added opt-in resource learning and scheduling simulation over recorded jobs.
+- Added an OpenSSH client for Windows, Linux and macOS.
+- Check desktop authentication availability only for pending requests.
+
 - Added executable-based and named project discovery, diagnostics and
   ticket event replay. Place global selectors before the command and
   submission options before the kind so job arguments pass through intact.

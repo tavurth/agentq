@@ -2,6 +2,7 @@
 //! its own rules and authorizes peers using kernel credentials.
 mod changes;
 mod client;
+mod reminder;
 mod server;
 mod wake;
 
@@ -95,7 +96,7 @@ fn queue_owner(state: &Path) -> io::Result<u32> {
     Ok(std::fs::metadata(state)?.uid())
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     version: u32,
@@ -105,6 +106,8 @@ struct Request {
     command: String,
     args: Vec<String>,
     agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check_key: Option<u64>,
 }
 
 type Reply = Result<(String, i32), String>;
@@ -163,6 +166,7 @@ mod tests {
             command: command.into(),
             args: vec![ticket.into()],
             agent: Some("owner".into()),
+            check_key: None,
         };
         for command in ["hold", "pause", "yield", "go", "cancel", "cancel-group"] {
             assert!(control.authorize(uid() ^ 1, &request(command, "t23")).is_ok());

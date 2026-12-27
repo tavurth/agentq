@@ -27,6 +27,8 @@ pub enum Disk {
 pub struct Budget {
     /// Record sampled peaks of active process groups, off by default.
     pub measure: bool,
+    /// Learn CPU and RSS reservations from sampled commands. Enables measurement.
+    pub learn: bool,
     pub cpu: Option<usize>,
     #[serde(deserialize_with = "bytes")]
     pub memory: u64,
@@ -53,11 +55,11 @@ fn one() -> usize {
 }
 
 impl Request {
-    pub(super) fn from_kind(k: &Kind) -> Self {
+    pub(crate) fn from_kind(k: &Kind) -> Self {
         k.resources.unwrap_or(Self { cpu: k.jobs.unwrap_or(1).max(1) as usize, ..Self::default() })
     }
 
-    pub(super) fn merge(self, other: Self) -> Self {
+    pub(crate) fn merge(self, other: Self) -> Self {
         Self {
             cpu: self.cpu.max(other.cpu),
             memory: self.memory.max(other.memory),

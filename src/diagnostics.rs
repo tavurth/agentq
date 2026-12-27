@@ -21,6 +21,8 @@ pub fn usage() -> &'static str {
   stats [--today] [--agent NAME]   counts and mean elapsed times by kind
   events [--since ID] [--follow]   ticket transitions after an event cursor
   replay [--until ID]              ticket states at a recorded event cursor
+  replay --simulate [--slots N] [--cpu N] [--memory-mib N] [--policy priority|fifo|shortest]
+                                   compare historical schedules, N slots per lane
   watch [--once]                   current work, refreshed when it changes
   Add --json for structured diagnostics."
 }
@@ -101,6 +103,7 @@ pub fn command(env: &Env, cmd: &str, mut args: Vec<String>) -> Reply {
                 )
             })
         }
+        "replay" if flag(&mut args, "--simulate") => simulate(env, args, json_mode),
         "replay" => {
             let until = option(&mut args, "--until")?
                 .map(|s| s.parse::<u64>())
@@ -160,6 +163,34 @@ pub fn command(env: &Env, cmd: &str, mut args: Vec<String>) -> Reply {
         _ => Err(format!("unknown diagnostic {cmd}")),
     }
 }
+fn simulate(env: &Env, mut args: Vec<String>, json_mode: bool) -> Reply {
+    use crate::simulation::{compare, Policy, Scenario};
+    let mut scenario = Scenario::configured(env.rules);
+    let positive = |name: &str, s: &str| {
+        s.parse::<u64>().ok().filter(|&n| n > 0).ok_or_else(|| format!("{name} needs a positive integer"))
+    };
+    if let Some(s) = option(&mut args, "--slots")? {
+        scenario.slots = Some(positive("--slots", &s)?.try_into().map_err(|_| "--slots too large")?);
+    }
+    if let Some(s) = option(&mut args, "--cpu")? {
+        scenario.cpu = Some(positive("--cpu", &s)?.try_into().map_err(|_| "--cpu too large")?);
+    }
+    if let Some(s) = option(&mut args, "--memory-mib")? {
+        scenario.memory = Some(positive("--memory-mib", &s)?.checked_mul(1 << 20).ok_or("--memory-mib too large")?);
+    }
+    if let Some(s) = option(&mut args, "--policy")? {
+        scenario.policy = match s.as_str() {
+            "priority" => Policy::Priority,
+            "fifo" => Policy::Fifo,
+            "shortest" => Policy::Shortest,
+            _ => return Err("--policy expects priority, fifo or shortest".into()),
+        };
+    }
+    reject(&args)?;
+    let report = compare(&env.store.jobs(), env.rules, scenario)?;
+    output(json_mode, &report, || report.text())
+}
+
 fn rows(jobs: &[Job]) -> String {
     let mut out = String::new();
     for j in jobs {

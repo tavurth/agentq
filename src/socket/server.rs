@@ -18,6 +18,7 @@ pub(crate) struct Server {
     shutdown: (UnixStream, UnixStream),
     active: AtomicUsize,
     pub wake: Wake,
+    reminders: reminder::Reminders,
 }
 
 impl Server {
@@ -37,7 +38,14 @@ impl Server {
         let listener = UnixListener::bind(&path).map_err(|e| format!("listen on {}: {e}", path.display()))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let shutdown = UnixStream::pair().map_err(|e| e.to_string())?;
-        let server = Self { path, listener, shutdown, active: AtomicUsize::new(0), wake: Wake::default() };
+        let server = Self {
+            path,
+            listener,
+            shutdown,
+            active: AtomicUsize::new(0),
+            wake: Wake::default(),
+            reminders: Default::default(),
+        };
         // DAC permits connecting only. Both endpoints verify peer credentials
         // and the runner checks the account's role before any dispatch.
         let mode = if r.rules.control.shared() { 0o666 } else { 0o600 };
@@ -141,6 +149,16 @@ impl Server {
         if runner.stop.load(Ordering::Acquire) {
             return Err("runner is restarting. Repeat the command".into());
         }
+        if let Some(key) = req.check_key
+            && self.reminders.due(caller, key, Instant::now())
+        {
+            let tip = if req.command == "board" {
+                "Tip: one agentq wait TICKET --progress reports changes without repeatedly loading the board."
+            } else {
+                "Tip: one agentq wait TICKET --progress is enough. Leave it open and reuse the same terminal session."
+            };
+            send_reply(stream, Ok((tip.into(), -127))).map_err(|e| e.to_string())?;
+        }
         crate::names::set_caller(req.agent);
         let env = Env { root: &runner.root, rules: &runner.rules, store: &runner.store, exts: &runner.exts };
         let command = req.command.as_str();
@@ -202,6 +220,7 @@ impl Server {
             .filter(|s| s.is_finite())
             .unwrap_or(5.0)
             .clamp(0.0, 5.0);
+        let last = crate::cli::take_flag(&mut args, "--progress-token");
         let ticket = args.first().ok_or("which ticket?")?;
         let until = Instant::now() + Duration::from_secs_f64(seconds);
         loop {
@@ -209,6 +228,12 @@ impl Server {
             let job = runner.store.job(ticket).ok_or_else(|| format!("no ticket {ticket}"))?;
             if job.status.done() {
                 return crate::cli::wait(&runner.store, ticket, Some(0.0));
+            }
+            if let Some(token) = &last {
+                let line = crate::cli::progress(&runner.store, &job, &runner.rules);
+                if token != blake3::hash(line.as_bytes()).to_hex().as_str() {
+                    return Ok((line, -126));
+                }
             }
             let left = until.saturating_duration_since(Instant::now());
             if runner.stop.load(Ordering::Acquire) {

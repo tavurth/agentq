@@ -191,3 +191,48 @@ fn legacy_runner_cannot_silently_ignore_dependencies() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("upgrade the running worker"), "{out:?}");
 }
+
+#[test]
+fn progress_reports_changes_once_and_keeps_exit_codes() {
+    for db in ["redb", "json"] {
+        let scratch = common::scratch(&format!("progress_{db}"));
+        let root = &scratch.root;
+        let mut worker = start(root, db);
+        run(root, &["pause", "--reason", "waiting for input"]);
+        run(root, &["submit", "--agent", "a", "exit"]);
+        let out = client(root, &["wait", "t1", "--progress", "--timeout", "1.2"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(124));
+        let lines = String::from_utf8(out.stderr).unwrap();
+        assert!(lines.contains("t1 queued | hold: waiting for input"), "{lines}");
+        assert_eq!(lines.matches("waiting for input").count(), 1, "{lines}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("still queued"));
+        run(root, &["go"]);
+        let out = client(root, &["wait", "t1", "--progress", "--timeout", "10"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(124));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("failed"));
+        run(root, &["stop"]);
+        assert!(worker.0.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn repeated_clients_get_one_tip_on_stderr_without_changing_the_result() {
+    let scratch = common::scratch("repeated_checks");
+    let root = &scratch.root;
+    let mut worker = start(root, "redb");
+    run(root, &["pause"]);
+    run(root, &["submit", "--agent", "a", "true"]);
+    for i in 1..=6 {
+        let out = client(root, &["wait", "t1", "--timeout", "0"]).env("AGENTQ_SESSION", "sample").output().unwrap();
+        assert_eq!(out.status.code(), Some(124));
+        assert_eq!(String::from_utf8_lossy(&out.stderr).contains("Tip:"), i == 4);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("Tip:"));
+    }
+    for i in 1..=5 {
+        let out = client(root, &["board"]).env("AGENTQ_SESSION", "board-test").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr).contains("Tip:"), i == 4);
+        assert!(out.status.success());
+    }
+    run(root, &["stop"]);
+    assert!(worker.0.wait().unwrap().success());
+}

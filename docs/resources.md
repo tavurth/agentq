@@ -30,7 +30,9 @@ disk = "heavy"
 With eight available CPUs and at least 16 GiB RAM, this leaves six CPUs
 and 14 GiB for queued jobs. Omit a ceiling to use the detected capacity.
 Each job reserves its kind's declared cost. With no per-kind table, the
-CPU cost defaults to its configured `jobs` or one. Unspecified memory
+CPU cost defaults to its configured `jobs` or one, capped at the usable
+CPU budget. On a smaller host, `reserve_cpu` leaves at least one CPU
+available. An explicit CPU ceiling must exceed the reserve. Unspecified memory
 is zero. Memory accepts bytes or whole numbers with B, KiB, MiB, GiB or
 TiB. A merged action pays the largest request in each dimension once.
 Size the request for the peak of the whole invocation, including any
@@ -99,3 +101,39 @@ Each finished command with samples contributes a record under
 `resource_peaks.json` in queue state. Human reports show the last five
 records and JSON reports show up to 128. Short commands or brief spikes
 can escape sampling. Use these observations to tune kind reservations.
+
+## Learning reservations from recent jobs
+
+Start with `measure = true` to collect samples and review the recommendations
+in `agentq resources`. To apply them automatically, enable learning in the
+same table and restart the worker. This also enables measurement.
+
+```toml
+[resources]
+learn = true
+```
+
+The estimator uses the most recent 20 distinct tickets of each kind within
+the 128 retained samples. It considers only sampled commands that exited
+successfully and belonged to one ticket. Failed commands, merged commands
+with multiple tickets, and older records lacking kind attribution remain
+visible in history. Several commands on one ticket contribute their largest
+CPU and RSS values independently. Commands and arguments can be anything,
+so use separate kinds for substantially different workloads.
+
+With at least three eligible tickets the worker takes the 90th percentile
+of each peak, rounding CPU up to whole cores. Each increase is capped at
+the machine's scheduling budget. Declared costs remain floors, including
+those that exceed the budget. GPU and disk settings stay explicit. When
+no capacity is reserved, the live memory check uses the declared floor
+because RSS can double-count shared pages. The full learned reservation
+still counts against later admissions. A running reservation remains fixed
+until its action finishes. The worker uses short-lived leases in the queue
+directory for this when no shared coordinator is configured.
+
+JSON reports include `recommendations` keyed by kind. Compare `declared`,
+`observed_p90` (including eligible ticket count), `recommended` and
+`effective`. A null observation indicates missing samples. Until enough
+samples exist, the recommendation equals the declared cost. Disabling
+`learn` restores declared costs. Learning changes admission decisions only
+and never rewrites project settings or alters commands.
