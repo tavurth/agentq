@@ -244,3 +244,23 @@ fn the_median_ignores_one_slow_run() {
     let mut even = vec![10.0, 20.0, 30.0, 600.0];
     assert_eq!(estimate::median(&mut even), 25.0);
 }
+
+#[test]
+fn unfinished_tracks_changes_from_another_client_without_losing_history() {
+    let s = scratch("unfinished");
+    let (r, _) = runner(&s, test_rules(), Box::new(|_| agentq::exec::Exit::Code(0)));
+    let reader = Store::open(&s.root.join("target/queue")).unwrap();
+    assert!(reader.unfinished().is_empty());
+    let a = submit(&r, "A", &["checks"], None);
+    let b = submit(&r, "B", &["checks"], None);
+    assert_eq!(reader.unfinished().len(), 2);
+    r.store.update(&a, |j| j.status = Status::Running).unwrap();
+    assert_eq!(reader.unfinished()[0].status, Status::Running);
+    r.finish(&a, &agentq::exec::Exit::Code(0), vec![]);
+    let pending = reader.unfinished();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].ticket, b);
+    agentq::cli::cancel(&r.store, &b).unwrap();
+    assert!(reader.unfinished().is_empty());
+    assert_eq!(reader.jobs().len(), 2);
+}

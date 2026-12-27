@@ -24,7 +24,8 @@ struct Unit<'a> {
 impl Runner {
     /// Every running job judged against its limits, as of `now`.
     pub fn watch_limits(&self, now: f64) {
-        let jobs = self.store.jobs();
+        let jobs = self.store.unfinished();
+        let mut history = None;
         let mut timings: Option<Vec<Timing>> = None;
         for unit in units(self, &jobs) {
             let Some(start) = unit.jobs.iter().filter_map(|j| limits::began(j, &self.rules)).reduce(f64::min) else {
@@ -36,7 +37,8 @@ impl Runner {
                 continue;
             }
             let t = timings.get_or_insert_with(|| self.store.timings());
-            let est = unit_estimate(&unit, &jobs, t, self);
+            let all = history.get_or_insert_with(|| self.store.jobs());
+            let est = unit_estimate(&unit, all, t, self);
             let ceiling = self.rules.kinds.get(&first.kind).map_or(0, |k| k.timeout_s());
             let ceiling = if unit.summed { ceiling.saturating_mul(unit.jobs.len() as u64) } else { ceiling };
             let elapsed = now - start;

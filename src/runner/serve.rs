@@ -18,7 +18,7 @@ impl Runner {
     /// limit. A state lock it cannot take is an error: the runner does not start.
     pub fn recover(&self) -> Result<(), String> {
         let _g = self.store.lock()?;
-        for mut j in self.store.jobs().into_iter().filter(|j| j.status.active()) {
+        for mut j in self.store.unfinished().into_iter().filter(|j| j.status.active()) {
             if j.attempts + 1 < self.rules.runner.max_attempts {
                 j.attempts += 1;
                 j.status = Status::Queued;
@@ -96,7 +96,7 @@ impl Runner {
     }
 
     fn idle(&self) -> bool {
-        self.store.jobs().iter().all(|j| j.status.done())
+        self.store.unfinished().is_empty()
     }
 
     /// Runs until idle for the rules' time, or until its own binary is
@@ -153,7 +153,7 @@ impl Runner {
                 if now() - idle_since > self.rules.runner.idle_exit_s as f64 {
                     self.stop.store(true, Ordering::Relaxed);
                 }
-                let active = self.store.jobs().iter().any(|j| j.status.active());
+                let active = self.store.unfinished().iter().any(|j| j.status.active());
                 if own_exe_mtime() != exe_at && !active {
                     replaced = true;
                     self.stop.store(true, Ordering::Relaxed);

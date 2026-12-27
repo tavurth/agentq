@@ -23,12 +23,13 @@ struct State {
     /// The folder's time when last listed.
     folder: Option<SystemTime>,
     /// Each file's time and size when read, and the job read (none: did not parse).
+    unfinished: Vec<Job>,
     files: BTreeMap<PathBuf, (SystemTime, u64, Option<Job>)>,
 }
 
 impl Kept {
     /// Every job in `dir`, read again only where it changed.
-    pub fn jobs(&self, dir: &Path) -> Vec<Job> {
+    pub fn jobs(&self, dir: &Path, unfinished_only: bool) -> Vec<Job> {
         // Poisoned only by a panic in another thread while it read the jobs.
         let mut s = self.0.lock().expect("the kept jobs' lock is not poisoned");
         // Its time before the listing: a write during it moves the time on.
@@ -46,7 +47,15 @@ impl Kept {
                 };
                 files.insert(path, (at, len, job));
             }
-            *s = State { folder, files };
+            // The common poll only needs outstanding tickets. Refresh that
+            // subset at the same time as the authoritative directory view.
+            let mut unfinished: Vec<Job> =
+                files.values().filter_map(|(_, _, j)| j.as_ref()).filter(|j| !j.status.done()).cloned().collect();
+            unfinished.sort_by_key(Job::number);
+            *s = State { folder, files, unfinished };
+        }
+        if unfinished_only {
+            return s.unfinished.clone();
         }
         let mut jobs: Vec<Job> = s.files.values().filter_map(|(_, _, j)| j.clone()).collect();
         jobs.sort_by_key(Job::number);

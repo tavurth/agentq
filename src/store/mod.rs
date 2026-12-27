@@ -211,7 +211,12 @@ impl Store {
 
     /// Every job, in ticket order.
     pub fn jobs(&self) -> Vec<Job> {
-        self.kept.jobs(&self.root.join("jobs"))
+        self.kept.jobs(&self.root.join("jobs"), false)
+    }
+
+    /// Queued and active tickets in ticket order, excluding completed history.
+    pub fn unfinished(&self) -> Vec<Job> {
+        self.kept.jobs(&self.root.join("jobs"), true)
     }
 
     /// Changes one job under the lock; the job as changed, none for no such
