@@ -66,7 +66,7 @@ impl Runner {
     /// Puts agents' waiting requests to the owner's dialog one at a time,
     /// where this process can show it (a presence approver, available
     /// here); says on the board when it cannot.
-    fn ask_owner(&self, poll: Duration) {
+    fn ask_owner(&self, poll: Duration, wake: &crate::socket::Wake) {
         let Ok(gate) = crate::owner::Gate::new(&self.rules.owner, &self.store) else { return };
         if !gate.approver.presence() {
             return;
@@ -74,24 +74,26 @@ impl Runner {
         let env = crate::app::Env { root: &self.root, rules: &self.rules, store: &self.store, exts: &self.exts };
         let replay = |r: &crate::owner::requests::Request| crate::app::replay(&env, r);
         while !self.stop.load(Ordering::Relaxed) {
+            let seen = wake.seen();
             if !gate.approver.available() {
                 crate::owner::set_dialog(&self.store, Some(&format!("{} is not available here", gate.approver.name())));
-                std::thread::sleep(poll);
+                wake.wait(seen, poll);
                 continue;
             }
             match gate.ask_next(&replay) {
                 Some(Asked::Unavailable(why)) => {
                     crate::owner::set_dialog(&self.store, Some(&why));
                     eprintln!("{} run: could not ask the owner: {why}", cmd());
-                    std::thread::sleep(poll * 10);
+                    wake.wait(seen, poll.saturating_mul(10));
                 }
                 Some(Asked::Decided(out)) => {
                     crate::owner::set_dialog(&self.store, Some("ok"));
+                    wake.signal();
                     eprintln!("{} run: {}", cmd(), out.unwrap_or_else(|e| e));
                 }
                 None => {
                     crate::owner::set_dialog(&self.store, Some("ok"));
-                    std::thread::sleep(poll);
+                    wake.wait(seen, poll);
                 }
             }
         }
@@ -113,6 +115,7 @@ impl Runner {
             Err(TryLockError::WouldBlock) => return Ok(Served::Busy),
             Err(TryLockError::Error(e)) => return Err(describe("take the runner's lock", &path, &e)),
         }
+        let server = crate::socket::Server::bind(self)?;
         let exe_at = own_exe_mtime();
         let mut replaced = false;
         warned(write_atomic(&self.store.path("runner.pid"), std::process::id().to_string().as_bytes()));
@@ -121,19 +124,31 @@ impl Runner {
         self.sweep_claims();
         let poll = Duration::from_millis(self.rules.runner.poll_ms);
         std::thread::scope(|s| {
+            s.spawn(|| server.listen(self));
+            let wake = &server.wake;
             for (lane, l) in &self.rules.lanes {
                 for _ in 0..l.slots {
                     let lane = lane.as_str();
                     s.spawn(move || {
                         while !self.stop.load(Ordering::Relaxed) {
-                            if !self.tick(lane) {
-                                std::thread::sleep(poll);
+                            let seen = wake.seen();
+                            if self.tick(lane) {
+                                wake.signal();
+                            } else if !self.stop.load(Ordering::Acquire) {
+                                // Redb has only one writer, so there is no
+                                // outside submit to poll for on an empty queue.
+                                let wait = if self.store.is_redb() && self.idle() {
+                                    poll.max(Duration::from_secs(30))
+                                } else {
+                                    poll
+                                };
+                                wake.wait(seen, wait);
                             }
                         }
                     });
                 }
             }
-            s.spawn(|| self.ask_owner(poll));
+            s.spawn(|| self.ask_owner(poll, wake));
             let mut idle_since = now();
             let mut pruned = now();
             let mut swept = now();
@@ -152,14 +167,25 @@ impl Runner {
                     self.sweep_claims();
                     swept = now();
                 }
-                if now() - idle_since > self.rules.runner.idle_exit_s as f64 {
-                    self.stop.store(true, Ordering::Relaxed);
-                }
-                if own_exe_mtime() != exe_at && !self.store.pending().iter().any(|j| j.status.active()) {
-                    replaced = true;
-                    self.stop.store(true, Ordering::Relaxed);
+                let expired = !self.rules.control.shared()
+                    && !server.busy()
+                    && now() - idle_since > self.rules.runner.idle_exit_s as f64;
+                let rebuilt = own_exe_mtime() != exe_at;
+                // Take the same lock as submit and lane admission, then
+                // recheck. An idle exit must not strand a new submission.
+                if (expired || rebuilt)
+                    && let Ok(_guard) = self.store.lock()
+                {
+                    let jobs = self.store.pending();
+                    if rebuilt && !jobs.iter().any(|j| j.status.active()) {
+                        replaced = true;
+                        self.stop.store(true, Ordering::Release);
+                    } else if expired && !server.busy() && jobs.is_empty() {
+                        self.stop.store(true, Ordering::Release);
+                    }
                 }
             }
+            server.stop();
         });
         crate::owner::set_dialog(&self.store, None);
         let _ = std::fs::remove_file(self.store.path("runner.pid"));

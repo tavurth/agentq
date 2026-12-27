@@ -1,5 +1,5 @@
 //! agentq: one job queue for many coding agents sharing one machine.
-//! Requests are filed as plain files in the project's state folder; one
+//! Requests live in JSON files or redb in the project's state folder. One
 //! runner merges and runs them in lanes; agents claim the files they edit
 //! and say when those are whole; the owner may hold the queue, give an
 //! agent priority and approve what the config gates. Cargo workspaces get
@@ -12,6 +12,8 @@ pub mod cargo;
 pub mod claims;
 pub mod cli;
 pub mod config;
+pub mod diagnostics;
+pub mod discovery;
 pub mod estimate;
 pub mod exec;
 pub mod extension;
@@ -27,9 +29,12 @@ pub mod owner;
 pub mod plan;
 pub mod priority;
 pub mod readiness;
+pub mod resources;
 pub mod runner;
+pub mod socket;
 pub mod store;
 pub mod switch;
+pub mod workflow;
 
 /// The path of `append` before it moved to [`store`], kept for existing users.
 #[doc(hidden)]

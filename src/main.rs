@@ -11,6 +11,15 @@ fn main() {
         return;
     }
     match agentq::app::Setup::discover(&mut args) {
+        Ok(setup) if args.first().is_some_and(|s| s == "where") => {
+            match agentq::discovery::location(&setup, args.iter().any(|a| a == "--json")) {
+                Ok(output) => println!("{output}"),
+                Err(e) => {
+                    eprintln!("agentq where: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
         Ok(setup) => agentq::app::main_with(setup),
         Err(e) => {
             eprintln!("agentq: {e}");

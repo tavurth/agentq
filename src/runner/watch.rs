@@ -24,6 +24,7 @@ struct Unit<'a> {
 impl Runner {
     /// Every running job judged against its limits, as of `now`.
     pub fn watch_limits(&self, now: f64) {
+        self.exec.observe();
         let jobs = self.store.pending();
         let mut history = None;
         let mut timings: Option<Vec<Timing>> = None;

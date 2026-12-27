@@ -56,6 +56,7 @@ pub struct Runner {
     pub exts: Vec<Box<dyn Extension>>,
     auto: Mutex<Option<Readiness>>,
     mismatches: Mutex<BTreeMap<String, held::Mismatch>>,
+    pub(crate) activity: Mutex<crate::resources::Activity>,
     pub(crate) stop: AtomicBool,
 }
 
@@ -84,6 +85,7 @@ impl Runner {
             auto: Mutex::new(None),
             mismatches: Mutex::default(),
             exts: Vec::new(),
+            activity: Mutex::default(),
             stop: AtomicBool::new(false),
         }
     }
@@ -134,9 +136,8 @@ impl Runner {
             let Some(bin) = &kind.binary else { continue };
             let path = bin.path();
             let needs = Self::needs(j, kind);
-            let (at, records) = records.get_or_insert_with(|| {
-                (held::stamp(&self.store.path("binaries.json")), fingerprint::records(&self.store))
-            });
+            let (at, records) =
+                records.get_or_insert_with(|| (self.store.builds_version(), fingerprint::records(&self.store)));
             let built = records.get(&path);
             let (exists, valid) = binary_state(&self.root.join(&path), built.map(|r| r.built_at));
             let empty = fingerprint::Snapshot::new();
@@ -166,7 +167,7 @@ impl Runner {
 
     /// One look at the queue for `lane`; whether it did anything.
     pub fn tick(&self, lane: &str) -> bool {
-        let Some((action, batch)) = self.take(lane) else {
+        let Some((action, batch, _permit)) = self.take(lane) else {
             return false;
         };
         if self.held_by_check(&action, &batch) {

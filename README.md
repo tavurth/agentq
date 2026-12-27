@@ -46,10 +46,15 @@ that are not theirs. agentq puts every heavy job behind one runner:
   test binaries run apart with its own filter), binaries are fingerprinted from
   cargo's dep-info so a run builds only when its sources moved, and compile
   errors are put to the file and the agent claiming it.
-- **Plain files.** State is a folder of JSON files written whole and renamed,
-  under one lock. No server, no socket, no daemon to install. The runner starts
-  on the first submit, exits when idle, and hands over to a rebuilt binary of
-  itself when idle.
+- **Related jobs.** [Dependencies, groups and safe sharing](docs/workflows.md)
+  let a pipeline wait on results, supersede old previews and inspect failures.
+- **Machine budgets.** [Resource admission](docs/resources.md) lets several
+  projects share CPU, memory, GPU and disk capacity and yield to an
+  interactive program.
+- **Local control.** The runner wakes on submissions and completions.
+  [Unix socket roles](docs/control.md) let another account inspect or
+  control a queue. JSON remains the default. [Optional redb storage](docs/database.md)
+  adds transactional indexes and offline migration.
 
 ## Install
 
@@ -206,7 +211,18 @@ with a custom kind handler (see [Extensions](#extensions)).
 submit --agent NAME [--needs N] [--expect 20m] KIND [ARGS]   queue a job; ticket first, then its ETA
 wait TICKET [--timeout S]     its result when done; exits with the job's code (124: still running)
 result TICKET [--json] / log TICKET   its result now (--json: as JSON) / its whole log
-cancel TICKET                 dropped if queued, stopped if running
+cancel TICKET [--cascade]     cancel one request or also its dependents
+group NAME / cancel-group NAME [--cascade]  show progress or cancel outstanding work
+where / doctor / why TICKET   project selection, health, scheduling reasons
+watch [--once]                unfinished tickets
+history / stats               filter by --agent NAME, --group NAME, --today, --limit N
+events [--since ID] [--follow]   ticket transitions
+replay [--until ID]           recorded ticket states at an event cursor
+resources                     capacity, reservations and measurements
+pause [--reason WHY]          pause new starts in held lanes while active jobs finish
+yield [on|off]                leave room for interactive work
+stop                          stop an idle runner, preserving its queue
+migrate                       offline conversion of JSON state to redb
 board [--json]                hold, runner, claims, requests, running, queued with ETAs, recent
 kinds                         the kinds and their lanes
 claim --agent NAME PATHS... [--next WHAT --in 15m]
@@ -272,10 +288,12 @@ A cargo job's merged build already fails no requester for another's crate.
 
 ## Config reference
 
-`agentq.toml` is found in the current folder or a parent (or `--config PATH`,
-`AGENTQ_CONFIG`); paths in it are from its folder. Every key, with its
-default, is in [docs/config.md](docs/config.md), with batched binaries and
-what a job is told so a project's own program can serve as its handler.
+Use `agentq where` to verify [project discovery](docs/workflows.md). The
+working directory and executable location are both searched. You can also
+select a configuration with `--config PATH` or `AGENTQ_CONFIG`. Paths in
+the configuration are relative to its folder. See [the configuration
+reference](docs/config.md) for lane rules, batched binaries and script
+handlers.
 
 ## Extensions
 
@@ -418,13 +436,16 @@ to files or other services across accounts.
 
 ## State
 
-Everything lives in the state folder: `jobs/T.json` (one a ticket),
+The default JSON queue keeps its state in the project state folder, including `jobs/T.json` (one a ticket),
 `results/T/` (its log and collected files), `batches/`, `claims.json`,
 `hold.json`, `priority.json`, `requests.json`, `binaries.json` (cargo
 fingerprints), `durations.jsonl` (timings), `notices/` (each agent's news,
 kept like email: reading marks it seen in `notices/seen.json`, nothing is
 deleted, `notices --all` shows the archive), `runner.lock` and
-`runner.pid`. Any script can read them; change them only through agentq.
+`runner.pid`. Use agentq for changes. The runner also maintains a control
+socket and a transition history. For a shared queue use [socket
+roles](docs/control.md). See [storage and migration](docs/database.md)
+before enabling redb.
 
 ### When a file fails
 

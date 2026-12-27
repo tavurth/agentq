@@ -77,6 +77,8 @@ impl RunSpec {
 pub trait Exec: Send + Sync {
     /// Runs the spec until it ends or is stopped; how it ended.
     fn run(&self, spec: &RunSpec) -> Exit;
+    /// Optional watchdog callback, shared by every active command.
+    fn observe(&self) {}
 }
 
 /// Runs the command for real, in its own process group so a timeout or a
@@ -89,6 +91,12 @@ fn cancelled(spec: &RunSpec) -> bool {
 
 impl Exec for RealExec {
     fn run(&self, spec: &RunSpec) -> Exit {
+        Self::observed(spec, |_| {})
+    }
+}
+
+impl RealExec {
+    pub(crate) fn observed(spec: &RunSpec, started: impl FnOnce(i32)) -> Exit {
         if cancelled(spec) {
             return Exit::Cancelled;
         }
@@ -118,6 +126,7 @@ impl Exec for RealExec {
         };
         let start = Instant::now();
         let pid = child.id() as i32;
+        started(pid);
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {

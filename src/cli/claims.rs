@@ -127,10 +127,9 @@ pub fn show_fingerprint(store: &Store, rules: &Rules, root: &Path, name: &str) -
     let now_files = fingerprint::snapshot(store, root, &fingerprint::inputs(root, &bin, &graph));
     let fp = fingerprint::fingerprint(&now_files);
     let mut s = format!("{}\nsources now: {fp} ({} files)", bin.path(), now_files.len());
-    let records = fingerprint::records(store);
-    let (exists, valid) =
-        crate::runner::binary_state(&root.join(bin.path()), records.get(&bin.path()).map(|r| r.built_at));
-    match (records.get(&bin.path()), exists, valid) {
+    let record = fingerprint::record(store, &bin.path());
+    let (exists, valid) = crate::runner::binary_state(&root.join(bin.path()), record.as_ref().map(|r| r.built_at));
+    match (record.as_ref(), exists, valid) {
         (_, false, _) => s.push_str("\nbuilt: not built"),
         (Some(r), true, true) => {
             s.push_str(&format!("\nbuilt: {} ({} ago, batch {})", r.fingerprint, human(now() - r.built_at), r.ticket));

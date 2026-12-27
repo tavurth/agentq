@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
 use crate::needs::Needs;
-use crate::store::{read_json, read_state, save_json, write_json, Store};
+use crate::store::{read_json, write_json, Store};
 
 /// Workspace-relative path (absolute for external crates) to its content hash.
 pub type Snapshot = BTreeMap<String, String>;
@@ -144,16 +144,17 @@ pub fn crate_hashes(files: &Snapshot, graph: &Graph) -> BTreeMap<String, String>
 }
 
 pub fn records(store: &Store) -> BTreeMap<String, Built> {
-    read_json(&store.path("binaries.json")).unwrap_or_default()
+    store.builds()
+}
+
+pub fn record(store: &Store, path: &str) -> Option<Built> {
+    store.build(path)
 }
 
 /// Keeps the queue's build of the binary (only the build lane writes it).
 /// A file that cannot be read is an error, never written over.
 pub fn save_record(store: &Store, binary: &str, built: Built) -> Result<(), String> {
-    let path = store.path("binaries.json");
-    let mut all: BTreeMap<String, Built> = read_state(&path, "the binaries' builds")?;
-    all.insert(binary.into(), built);
-    save_json(&path, &all, "save the binaries' builds to")
+    store.save_build(binary, built)
 }
 
 /// What the request needs done before it runs. `record` is the queue's

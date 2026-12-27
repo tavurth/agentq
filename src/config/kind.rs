@@ -23,6 +23,12 @@ pub enum Mode {
 #[serde(deny_unknown_fields)]
 pub struct Kind {
     pub mode: Mode,
+    /// Safe to share with an equivalent request.
+    #[serde(default)]
+    pub deduplicate: bool,
+    /// Reservation for one execution of this kind.
+    #[serde(default)]
+    pub resources: Option<crate::resources::Request>,
     /// One line for the kinds list.
     #[serde(default)]
     pub about: String,

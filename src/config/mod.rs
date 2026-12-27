@@ -20,6 +20,11 @@ pub struct Rules {
     #[serde(default)]
     pub project: Project,
     #[serde(default)]
+    pub control: crate::socket::Control,
+    /// Optional per-machine scheduling limits.
+    #[serde(default)]
+    pub resources: Option<crate::resources::Budget>,
+    #[serde(default)]
     pub runner: RunnerRules,
     /// Each lane runs `slots` things at once beside the others. Absent: the
     /// lanes the kinds name, one slot each.
@@ -393,6 +398,7 @@ impl Rules {
                 return Err(format!("lanes.{name}: slots 0 runs nothing"));
             }
         }
+        crate::resources::validate(self)?;
         self.owner.validate()
     }
 }

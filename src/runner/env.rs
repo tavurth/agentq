@@ -41,8 +41,8 @@ pub fn job_env(r: &Runner, job: &Job, kind: &Kind) -> Vec<(String, String)> {
 /// `yes` when the binary on disk holds what `needs` asks, else `no: why`.
 fn covers(r: &Runner, bin: &crate::config::Binary, needs: &Needs) -> String {
     let path = bin.path();
-    let records = fingerprint::records(&r.store);
-    let record = records.get(&path);
+    let built = fingerprint::record(&r.store, &path);
+    let record = built.as_ref();
     let (exists, valid) = binary_state(&r.root.join(&path), record.map(|x| x.built_at));
     let graph = r.graph();
     let current = fingerprint::snapshot(&r.store, &r.root, &fingerprint::inputs(&r.root, bin, &graph));

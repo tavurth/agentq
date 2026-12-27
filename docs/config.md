@@ -1,7 +1,9 @@
 # Config reference
 
-`agentq.toml` is found in the current folder or a parent (or `--config PATH`,
-`AGENTQ_CONFIG`); paths in it are from its folder, the project root. Every
+[Project discovery](workflows.md) selects the configuration. Paths in it
+are relative to its folder. See [resource budgets](resources.md), [socket
+access](control.md) and [storage](database.md) for optional features.
+Every
 section but `kinds` is optional. Unknown keys are errors, and every error
 names the file, the line and the key, then quotes the line
 (`agentq.toml:7: kinds.test.estimate: unknown field ...`). With no file found,
@@ -16,7 +18,7 @@ state_dir = ".agentq"     # from the root
 
 [runner]
 idle_exit_s = 900         # the runner exits after this long with nothing to do
-poll_ms = 500
+poll_ms = 500             # reconciliation interval alongside event wakeups
 prune_logs_after_days = 7
 board_recent = 12
 ready_wait_s = 600        # longest a job waits on others' unready files

@@ -29,20 +29,9 @@ pub struct Setup {
 pub const CONFIG: &str = "agentq.toml";
 
 impl Setup {
-    /// `--config PATH`, else `AGENTQ_CONFIG`, else `agentq.toml` here or in a
-    /// parent folder; the root is the config's folder. With none found, the
-    /// built-in defaults, rooted at the enclosing git repository or here.
+    /// Discover a project using the caller and executable locations.
     pub fn discover(args: &mut Vec<String>) -> Result<Setup, String> {
-        let given = cli::take_flag(args, "--config").or_else(|| std::env::var("AGENTQ_CONFIG").ok()).map(PathBuf::from);
-        let here = std::env::current_dir().map_err(|e| format!("could not read the current folder: {e}"))?;
-        let Some(config) = given.or_else(|| here.ancestors().map(|d| d.join(CONFIG)).find(|p| p.is_file())) else {
-            let root = here.ancestors().find(|d| d.join(".git").exists()).unwrap_or(&here).to_path_buf();
-            return Ok(Setup { root, config: PathBuf::new(), extensions: Vec::new() });
-        };
-        let config = std::fs::canonicalize(&config)
-            .map_err(|e| format!("could not find the config {} (--config or AGENTQ_CONFIG): {e}", config.display()))?;
-        let root = config.parent().map(Path::to_path_buf).unwrap_or_default();
-        Ok(Setup { root, config, extensions: Vec::new() })
+        crate::discovery::discover(args)
     }
 }
 
@@ -67,7 +56,12 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
   {c} requests                   requests put to the owner, the last day
   {c} approve ID / {c} refuse ID [--why W]   the owner, at their terminal: decide a request
   {c} hold [--reason WHY]        owner stops active work and pauses starts in held lanes; `{c} go` lifts it
+  {c} pause [--reason WHY]       pause new starts and let active jobs finish
   {c} go
+  {c} resources [--json]         measured resource use and reservations
+  {c} yield [on|off]             set manual yielding
+  {c} stop                       stop an inactive runner before migration or reconfiguration
+  {c} migrate                    migrate an offline JSON queue to redb
   {c} switch [NAME [on|off]]     the owner's switches, which jobs read; setting one may need the owner
   {c} claim --agent NAME PATHS... [--next WHAT --in 15m]   unready until `{c} ready`
   {c} ready --agent NAME [PATHS] your files there are whole: builds may read them
@@ -78,25 +72,42 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
   {c} run                        the runner (started by submit when none runs)
   {c} prune                      drop logs past the config's age (collected files stay)"
     );
+    s.push('\n');
+    s.push_str(crate::diagnostics::usage());
     for line in exts.iter().flat_map(|e| e.usage()) {
         s.push_str(&format!("\n  {line}"));
     }
     s
 }
 
+pub(crate) static CONFIG_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub(crate) static RUNNER_CONFIG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Reads the config, runs the command in the process's arguments, exits.
 pub fn main_with(setup: Setup) -> ! {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let _ = cli::take_flag(&mut args, "--config");
+    if args.first().is_some_and(|s| s == "--project") {
+        let _ = cli::take_flag(&mut args, "--project");
+    }
+    if args.first().is_some_and(|s| s == "--config") {
+        let _ = cli::take_flag(&mut args, "--config");
+    }
     let defaults = setup.config.as_os_str().is_empty();
     // The runner `submit` starts reads the same config.
     if !defaults {
         // `main_with` never returns, so it is entered once a process.
         RUNNER_CONFIG.set(setup.config.clone()).expect("main_with runs once a process");
     }
-    let loaded = if defaults { Rules::defaults() } else { Rules::load(&setup.config) };
+    let loaded = if defaults {
+        Rules::defaults()
+    } else {
+        std::fs::read_to_string(&setup.config)
+            .map_err(|e| crate::store::describe("read the config", &setup.config, &e))
+            .and_then(|text| {
+                let _ = CONFIG_HASH.set(blake3::hash(text.as_bytes()).to_hex().to_string());
+                Rules::parse(&text, &setup.config.display().to_string())
+            })
+    };
     let rules = match loaded {
         Ok(r) => r,
         Err(e) => {
@@ -110,7 +121,17 @@ pub fn main_with(setup: Setup) -> ! {
         std::process::exit(0);
     }
     let command = args.remove(0);
-    let code = match run(setup, rules, &command, args) {
+    let output = if (command == "events" && args.iter().any(|a| a == "--follow"))
+        || (command == "watch" && !args.iter().any(|a| a == "--once"))
+    {
+        crate::diagnostics::follow(&command, &args, |cmd, args| run(&setup, &rules, cmd, args))
+    } else if command == "run" {
+        let state = state_dir(&setup.root, &rules);
+        rules.control.open(&state).and_then(|store| serve(setup, rules, store))
+    } else {
+        run(&setup, &rules, &command, args)
+    };
+    let code = match output {
         Ok((text, code)) => {
             if !text.is_empty() {
                 println!("{text}");
@@ -138,36 +159,68 @@ pub struct Env<'a> {
     pub exts: &'a [Box<dyn Extension>],
 }
 
-fn run(setup: Setup, rules: Rules, command: &str, args: Vec<String>) -> Result<(String, i32), String> {
-    let store = Store::open(&state_dir(&setup.root, &rules))?;
+fn run(setup: &Setup, rules: &Rules, command: &str, args: Vec<String>) -> Result<(String, i32), String> {
+    let state = state_dir(&setup.root, rules);
+    if command == "migrate" {
+        return Store::migrate_redb(&state).map(|s| (s, 0));
+    }
+    if let Some(reply) = crate::socket::forward(&state, &setup.root, rules, command, &args)? {
+        return reply;
+    }
+    if command == "yield"
+        || (command == "submit"
+            && (rules.resources.is_some()
+                || rules.kinds.values().any(|k| k.deduplicate)
+                || args
+                    .iter()
+                    .any(|a| matches!(a.as_str(), "--after" | "--after-success" | "--replace-pending" | "--group"))))
+    {
+        crate::socket::require_current_worker(&state)?;
+    }
+    if command == "stop" {
+        return if crate::runner::running(&Store::at(&state)).is_some() {
+            Err("the running worker has no control socket. Wait for it to exit".into())
+        } else {
+            Ok(("runner is already stopped".into(), 0))
+        };
+    }
+    let store = rules.control.open(&state)?;
+    check_handlers(setup, rules)?;
+    if command == "prune" {
+        let runner =
+            Runner::new(store, rules.clone(), &setup.root, Box::new(RealExec), Box::new(|| Ok(Graph::default())));
+        runner.prune();
+        return Ok(("pruned".into(), 0));
+    }
+    let env = Env { root: &setup.root, rules, store: &store, exts: &setup.extensions };
+    dispatch(&env, command, args, None)
+}
+
+fn check_handlers(setup: &Setup, rules: &Rules) -> Result<(), String> {
     for k in rules.kinds.values().filter(|k| k.handler.is_some()) {
         if crate::extension::of(&setup.extensions, k).is_none() {
             return Err(crate::extension::missing(k));
         }
     }
-    if matches!(command, "run" | "prune") {
-        return serve(setup, rules, store, command == "prune");
-    }
-    let env = Env { root: &setup.root, rules: &rules, store: &store, exts: &setup.extensions };
-    dispatch(&env, command, args, None)
+    Ok(())
 }
 
-fn serve(setup: Setup, rules: Rules, store: Store, prune: bool) -> Result<(String, i32), String> {
+fn serve(setup: Setup, rules: Rules, store: Store) -> Result<(String, i32), String> {
+    check_handlers(&setup, &rules)?;
     let root = setup.root.clone();
     let graph_root = root.clone();
     let loader = Box::new(move || Graph::load(&graph_root));
     let state = store.root.clone();
-    let mut runner = Runner::new(store, rules, &root, Box::new(RealExec), loader);
+    let executor = crate::resources::executor(&rules, &store);
+    let mut runner = Runner::new(store, rules, &root, executor, loader);
     runner.exts = setup.extensions;
-    if prune {
-        runner.prune();
-        return Ok(("pruned".into(), 0));
-    }
-    let text = match runner.serve()? {
+    let outcome = runner.serve()?;
+    drop(runner);
+    let text = match outcome {
         Served::Idle => "runner: idle, exiting".into(),
         Served::Busy => "runner: another runner holds the lock".into(),
         Served::Replaced => {
-            let store = Store::open(&state)?;
+            let store = Store::at(&state);
             let next = cli::ensure_runner(&store, &root).unwrap_or_else(|| "no new runner started".into());
             format!("runner: its binary was rebuilt; {next}")
         }
@@ -240,6 +293,10 @@ pub fn dispatch(
             let doing = format!("read the log of {} at", job.ticket);
             ok(std::fs::read_to_string(&path).map_err(|e| crate::store::describe(&doing, &path, &e))?)
         }
+        "cancel" if args.iter().any(|a| a == "--cascade") => {
+            args.retain(|a| a != "--cascade");
+            ok(crate::workflow::cancel_many(store, None, Some(ticket(&args)?), true)?)
+        }
         "cancel" => ok(cli::cancel(store, ticket(&args)?)?),
         "priority" => {
             let out = crate::priority::command(store, rules, args, &gate, crate::names::env("AGENT"), now());
@@ -277,6 +334,33 @@ pub fn dispatch(
             ask_through_runner(store, root);
             ok(out?)
         }
+        "where" | "doctor" | "why" | "history" | "stats" | "replay" | "events" | "group" | "cancel-group" | "watch" => {
+            crate::diagnostics::command(env, command, args)
+        }
+        "resources" => ok(crate::resources::report(store, rules, args.iter().any(|a| a == "--json"))?),
+        "yield" => {
+            let agent = cli::asker(&mut args)?;
+            let enabled = match args.first().map(String::as_str) {
+                None => true,
+                Some("on") if args.len() == 1 => true,
+                Some("off") if args.len() == 1 => false,
+                _ => return Err(format!("{} yield [on|off]", cmd())),
+            };
+            let value = if enabled { "on" } else { "off" };
+            let mut replay = vec!["yield".into(), value.into()];
+            replay.extend(cli::flag_words("--agent", agent.as_ref()));
+            gate.allow(&crate::owner::Ask {
+                action: "yield".into(),
+                agent,
+                facts: format!("set manual yielding {value}"),
+                words: None,
+                replay,
+            })?;
+            let _guard = store.lock()?;
+            crate::resources::set_yield(store, enabled)?;
+            ok(format!("manual yielding {value}"))
+        }
+        "pause" => ok(cli::pause(store, rules, env.exts, &gate, args)?),
         "hold" => ok(cli::hold(store, rules, env.exts, &gate, args)?),
         "go" => ok(cli::go(store, &gate, args)?),
         "claim" => ok(cli_claims::claim(store, root, args)?),

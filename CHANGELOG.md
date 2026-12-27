@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added executable-based and named project discovery, diagnostics and
+  ticket event replay. Place global selectors before the command and
+  submission options before the kind so job arguments pass through intact.
+- Added success and completion dependencies, group cancellation, pending
+  replacement and opt-in sharing.
+- Added queue control via a local socket, event wakeups, shared resource
+  reservations, interactive yielding and optional process measurements.
+- Added offline migration to indexed redb storage. JSON remains the default.
+- Runner recovery now finishes interrupted cancellations. Pending jobs and
+  cached build waits avoid repeatedly scanning completed history and sources.
+
 - Agent names are checked everywhere, not only when an agent asks the owner:
   1 to 32 of `A-Z a-z 0-9 _ - .`, at the command line's own check (`cli::asker`,
   so `submit`, `claim`, `notices`, `priority`, `hold`, `go`, `switch` and the

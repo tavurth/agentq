@@ -48,6 +48,8 @@ pub struct Job {
     /// Freshness asked of the binary (mode binary), as `Needs` writes it.
     #[serde(default)]
     pub needs: Option<String>,
+    #[serde(default)]
+    pub workflow: crate::workflow::Workflow,
     pub status: Status,
     /// Unix seconds.
     pub submitted: f64,
@@ -164,6 +166,7 @@ impl Job {
             kind: kind.into(),
             args,
             needs,
+            workflow: Default::default(),
             status: Status::Queued,
             submitted: now,
             started: None,

@@ -12,7 +12,7 @@ use crate::config::Rules;
 use crate::estimate::human;
 use crate::names::{cmd, env_var};
 use crate::owner::{Ask, Gate};
-use crate::store::{load_state, read_state, save_json, Store};
+use crate::store::Store;
 
 /// One switch as last set.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -22,14 +22,14 @@ pub struct State {
     pub since: f64,
 }
 
-/// Every switch ever set, by name, in `switches.json`.
+/// Every switch ever set, by name.
 /// A file that cannot be read is warned of and read as none set.
 pub fn load(store: &Store) -> BTreeMap<String, State> {
-    load_state(&store.path("switches.json"), "the switches")
+    store.load_setting("switches.json", "the switches")
 }
 
 fn save(store: &Store, all: &BTreeMap<String, State>) -> Result<(), String> {
-    save_json(&store.path("switches.json"), all, "save the switches to")
+    store.save_setting("switches.json", all, "save the switches to")
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -94,7 +94,7 @@ pub fn command(store: &Store, rules: &Rules, gate: &Gate, mut args: Vec<String>,
     let facts = format!("switch {name} {state}: {}", switch.about);
     gate.allow(&Ask { action: format!("switch {name} {state}"), agent: who.clone(), facts, words: why, replay })?;
     let _g = store.lock()?;
-    let mut all: BTreeMap<String, State> = read_state(&store.path("switches.json"), "the switches")?;
+    let mut all: BTreeMap<String, State> = store.read_setting("switches.json", "the switches")?;
     all.insert(name.clone(), State { on, by: who.unwrap_or_else(|| "owner".into()), since: now });
     save(store, &all)?;
     Ok(format!("switch {name} {state}: {}", switch.about))

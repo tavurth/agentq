@@ -1,7 +1,10 @@
-//! The queue's files in its state folder: a JSON file a job, the hold,
-//! the claims, the binaries' fingerprints and the timings. Every write is a
-//! rename of a whole file; every change of state is made under one lock.
+//! Queue storage. File mode keeps one JSON file per job. Database mode
+//! gives the runner exclusive access to transactional ticket records.
+//! Both modes use one state lock for compound read-modify-write commands.
 
+mod database;
+pub use database::BuildVersion;
+mod events;
 mod fault;
 mod jobs;
 
@@ -20,6 +23,7 @@ pub struct Store {
     pub root: PathBuf,
     /// The jobs as last read, shared by its clones.
     kept: std::sync::Arc<jobs::Kept>,
+    database: Option<std::sync::Arc<database::Queue>>,
 }
 
 /// The state lock, held while it lives.
@@ -136,16 +140,37 @@ pub fn append(path: &Path, text: &str) {
 impl Store {
     /// The store in `root`, its folders made.
     pub fn open(root: &Path) -> Result<Store, String> {
+        Self::make_dirs(root)?;
+        let store = Store::at(root);
+        store.check_mode()?;
+        Ok(store)
+    }
+
+    fn make_dirs(root: &Path) -> Result<(), String> {
         for d in ["jobs", "results", "batches"] {
             let dir = root.join(d);
             fs::create_dir_all(&dir).map_err(|e| describe("make the state folder", &dir, &e))?;
         }
-        Ok(Store::at(root))
+        Ok(())
     }
 
     /// The store in `root` as it is, its folders not made.
     pub fn at(root: &Path) -> Store {
-        Store { root: root.to_path_buf(), kept: Default::default() }
+        Store { root: root.to_path_buf(), kept: Default::default(), database: None }
+    }
+
+    pub fn is_redb(&self) -> bool {
+        self.database.is_some()
+    }
+
+    fn check_mode(&self) -> Result<(), String> {
+        if !self.is_redb() && self.path(database::FILE).try_exists().map_err(|e| e.to_string())? {
+            return Err(format!(
+                "{} is a migrated queue. Use the runner with control.database = \"redb\".",
+                self.root.display()
+            ));
+        }
+        Ok(())
     }
 
     /// The state lock (blocking): every read-change-write of state takes it.
@@ -160,6 +185,7 @@ impl Store {
             .open(&path)
             .map_err(|e| describe("open the queue's state lock", &path, &e))?;
         f.lock().map_err(|e| describe("take the queue's state lock", &path, &e))?;
+        self.check_mode()?;
         Ok(Guard(f))
     }
 
@@ -177,6 +203,10 @@ impl Store {
     /// cannot be read is an error, never counted again from 1 over the
     /// older files in `counted` (the folder its numbers name).
     fn next_number(&self, _g: &Guard, file: &str, prefix: &str, counted: &str) -> Result<String, String> {
+        if let Some(db) = &self.database {
+            let n = db.next(file).map_err(|e| format!("redb {file}: {e}"))?;
+            return Ok(format!("{prefix}{n}"));
+        }
         let path = self.root.join(file);
         let n: u64 = match fs::read_to_string(&path) {
             Ok(text) => text.trim().parse().map_err(|_| {
@@ -201,12 +231,40 @@ impl Store {
 
     /// The ticket's job as its file says; none when absent or unreadable.
     pub fn job(&self, ticket: &str) -> Option<Job> {
+        if let Some(db) = &self.database {
+            return database::read(db.job(ticket));
+        }
         read_json(&self.job_path(ticket))
     }
 
     /// The job's file written whole; a failure names the file and the fix.
     pub fn write_job(&self, job: &Job) -> Result<(), String> {
-        save_json(&self.job_path(&job.ticket), job, &format!("save job {} to", job.ticket))
+        self.write_jobs(std::slice::from_ref(job))
+    }
+
+    /// Publish one operation under the caller's state lock. Redb commits
+    /// every change together. In file mode order the new ticket first so
+    /// failure to create it leaves the tickets it replaces untouched.
+    pub fn write_jobs(&self, jobs: &[Job]) -> Result<(), String> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        if let Some(db) = &self.database {
+            return db.save(jobs).map_err(|e| format!("save {} to redb: {e}", jobs[0].ticket));
+        }
+        self.check_mode()?;
+        jobs.iter().try_for_each(|job| self.write_file_job(job))
+    }
+
+    fn write_file_job(&self, job: &Job) -> Result<(), String> {
+        let old = self.job(&job.ticket);
+        save_json(&self.job_path(&job.ticket), job, &format!("save job {} to", job.ticket))?;
+        // A failed append cannot undo a published ticket. Tell the operator
+        // without prompting the client to submit the same request twice.
+        if let Some(event) = events::transition(old.as_ref(), job, false) {
+            append(&self.path("events.jsonl"), &format!("{event}\n"));
+        }
+        Ok(())
     }
 
     /// Every job, in ticket order.
@@ -215,11 +273,17 @@ impl Store {
     }
 
     pub(crate) fn select_jobs(&self, keep: impl Fn(&Job) -> bool) -> Vec<Job> {
+        if let Some(db) = &self.database {
+            return database::read(db.select(keep));
+        }
         self.kept.select(&self.root.join("jobs"), keep)
     }
 
     /// The limit estimator uses only successful runs with identical arguments.
     pub(crate) fn past_runs(&self, jobs: &[Job]) -> Vec<Job> {
+        if let Some(db) = &self.database {
+            return database::read(db.past_runs(jobs));
+        }
         let requests: std::collections::BTreeSet<_> =
             jobs.iter().filter(|j| j.status.active() && j.expect_s.is_none()).map(|j| (&j.kind, &j.args)).collect();
         self.select_jobs(|j| j.status == crate::job::Status::Passed && requests.contains(&(&j.kind, &j.args)))
@@ -232,6 +296,9 @@ impl Store {
 
     /// Shared across lane polls until a job file changes.
     pub(crate) fn pending(&self) -> std::sync::Arc<[Job]> {
+        if let Some(db) = &self.database {
+            return database::read(db.pending());
+        }
         self.kept.pending(&self.root.join("jobs"))
     }
 
@@ -261,13 +328,28 @@ impl Store {
 
     /// The hold, while it is on and younger than `max_s` (0: any age).
     pub fn hold(&self, max_s: u64, now: f64) -> Option<Hold> {
-        let h: Hold = read_json(&self.root.join("hold.json"))?;
+        let h: Hold = if let Some(db) = &self.database {
+            match db.hold() {
+                Ok(value) => value?,
+                Err(e) => {
+                    let reason = format!("cannot read redb hold: {e}");
+                    warn_once(&reason);
+                    return Some(Hold { reason, by: "runner".into(), since: now });
+                }
+            }
+        } else {
+            read_json(&self.root.join("hold.json"))?
+        };
         let expired = max_s > 0 && now - h.since > max_s as f64;
         (!expired).then_some(h)
     }
 
     /// Puts the hold on, or lifts it; a hold that cannot be lifted is an error.
     pub fn set_hold(&self, hold: Option<&Hold>) -> Result<(), String> {
+        if let Some(db) = &self.database {
+            return db.set_hold(hold).map_err(|e| format!("set redb hold: {e}"));
+        }
+        self.check_mode()?;
         let path = self.root.join("hold.json");
         match hold {
             Some(h) => save_json(&path, h, "save the hold to"),
@@ -280,6 +362,9 @@ impl Store {
 
     /// Every timed run kept, oldest first; lines that do not read are skipped.
     pub fn timings(&self) -> Vec<Timing> {
+        if let Some(db) = &self.database {
+            return database::read(db.timings());
+        }
         fs::read_to_string(self.root.join("durations.jsonl"))
             .unwrap_or_default()
             .lines()
@@ -289,6 +374,10 @@ impl Store {
 
     /// One more timed run for the estimates, a line of `durations.jsonl`.
     pub fn add_timing(&self, t: &Timing) -> Result<(), String> {
+        if let Some(db) = &self.database {
+            return db.add_timing(t).map_err(|e| format!("append redb timing: {e}"));
+        }
+        self.check_mode()?;
         let path = self.root.join("durations.jsonl");
         // A struct of strings and numbers always serializes.
         let line = serde_json::to_string(t).expect("a timing serializes");
@@ -303,5 +392,29 @@ impl Store {
     /// A file of the state folder by name (`claims.json`).
     pub fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
+    }
+}
+
+impl Store {
+    pub fn jobs_by_agent(&self, agent: &str) -> Vec<Job> {
+        if let Some(db) = &self.database {
+            return database::read(db.agent(agent));
+        }
+        self.select_jobs(|job| job.agent == agent)
+    }
+
+    pub fn jobs_by_group(&self, group: &str) -> Vec<Job> {
+        if let Some(db) = &self.database {
+            return database::read(db.group(group));
+        }
+        self.select_jobs(|job| job.workflow.group.as_deref() == Some(group))
+    }
+
+    /// Persistent transitions strictly after the opaque numeric cursor.
+    pub fn events(&self, since: u64) -> Result<Vec<(u64, serde_json::Value)>, String> {
+        match &self.database {
+            Some(db) => db.events(since).map_err(|e| format!("read redb events: {e}")),
+            None => events::read(&self.path("events.jsonl"), since),
+        }
     }
 }

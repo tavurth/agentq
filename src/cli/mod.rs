@@ -90,9 +90,20 @@ pub fn submit(
     exts: &[Box<dyn Extension>],
     mut args: Vec<String>,
 ) -> Result<String, String> {
-    let agent = agent(&mut args)?;
-    let needs = take_flag(&mut args, "--needs");
-    let expect = take_flag(&mut args, "--expect").map(|e| estimate::parse_duration(&e)).transpose()?;
+    // Forward options belonging to a script verbatim, even if they
+    // have the same names as agentq flags.
+    let mut end = 0;
+    while let Some(flag) = args.get(end).filter(|s| s.starts_with("--")) {
+        if args.get(end + 1).is_none_or(|v| v.starts_with("--") || v.is_empty()) {
+            return Err(format!("{flag} needs a value"));
+        }
+        end += 2;
+    }
+    let mut options = args.drain(..end).collect();
+    let agent = agent(&mut options)?;
+    let needs = take_flag(&mut options, "--needs");
+    let expect = take_flag(&mut options, "--expect").map(|e| estimate::parse_duration(&e)).transpose()?;
+    let workflow = crate::workflow::Workflow::parse(&mut options)?;
     if args.is_empty() {
         return Err(format!(
             "{} submit --agent NAME KIND [ARGS]; kinds: {}",
@@ -110,7 +121,8 @@ pub fn submit(
         let ticket = store.next_ticket(&g)?;
         let mut job = request(rules, &agent, &kind, args, needs, &ticket, now())?;
         job.expect_s = expect;
-        store.write_job(&job)?;
+        job.workflow = workflow;
+        crate::workflow::enqueue(store, &mut job, k.deduplicate)?;
         job
     };
     let timings = store.timings();
@@ -121,6 +133,9 @@ pub fn submit(
         .copied()
         .unwrap_or(0.0);
     let mut out = format!("{}\nqueued: {} (agent {})", job.ticket, job.line(), job.agent);
+    if let Some(t) = &job.workflow.shared {
+        out.push_str(&format!("\nsharing {t}"));
+    }
     if let Some(n) = &job.needs {
         out.push_str(&format!(", needs {n}"));
     }
@@ -148,6 +163,18 @@ pub fn submit(
 /// What is known of a ticket, every line of it.
 pub fn result_text(job: &Job, now: f64) -> String {
     let mut s = format!("{} {} {}\nstatus: {}", job.ticket, job.agent, job.line(), job.status.word());
+    if let Some(group) = &job.workflow.group {
+        s.push_str(&format!("\ngroup: {group}"));
+    }
+    if !job.workflow.after.is_empty() {
+        s.push_str(&format!("\nafter: {}", job.workflow.after.join(", ")));
+    }
+    if !job.workflow.after_success.is_empty() {
+        s.push_str(&format!("\nafter success: {}", job.workflow.after_success.join(", ")));
+    }
+    if let Some(shared) = &job.workflow.shared {
+        s.push_str(&format!("\nshared with {shared}"));
+    }
     if let Some(e) = &job.exit {
         s.push_str(&format!("  exit: {e}"));
     }
@@ -255,24 +282,46 @@ pub fn hold(
     rules: &Rules,
     exts: &[Box<dyn Extension>],
     gate: &Gate,
+    args: Vec<String>,
+) -> Result<String, String> {
+    set_hold(store, rules, exts, gate, args, false)
+}
+
+pub fn pause(
+    store: &Store,
+    rules: &Rules,
+    exts: &[Box<dyn Extension>],
+    gate: &Gate,
+    args: Vec<String>,
+) -> Result<String, String> {
+    set_hold(store, rules, exts, gate, args, true)
+}
+
+fn set_hold(
+    store: &Store,
+    rules: &Rules,
+    exts: &[Box<dyn Extension>],
+    gate: &Gate,
     mut args: Vec<String>,
+    pause: bool,
 ) -> Result<String, String> {
     let asker = asker(&mut args)?;
     let reason = take_flag(&mut args, "--reason").unwrap_or_else(|| match args.is_empty() {
         true => "held".into(),
         false => args.join(" "),
     });
-    let mut replay = vec!["hold".to_string(), "--reason".into(), reason.clone()];
+    let command = if pause { "pause" } else { "hold" };
+    let mut replay = vec![command.to_string(), "--reason".into(), reason.clone()];
     replay.extend(flag_words("--agent", asker.as_ref()));
     let ask = Ask {
         action: "hold".into(),
         agent: asker.clone(),
-        facts: format!("hold the queue: {reason}"),
+        facts: format!("{command} the queue: {reason}"),
         words: None,
         replay,
     };
     gate.allow(&ask)?;
-    let owner = asker.is_none();
+    let owner = asker.is_none() && !pause;
     let by = asker.unwrap_or_else(|| "owner".into());
     let _g = store.lock()?;
     store.set_hold(Some(&Hold { reason: reason.clone(), by: by.clone(), since: now() }))?;
@@ -303,7 +352,8 @@ pub fn hold(
             }
         }
     }
-    let mut text = format!("HOLD on by {by}: {reason}. Held work stays queued. `{} go` lifts it.", cmd());
+    let label = if pause { "PAUSE" } else { "HOLD" };
+    let mut text = format!("{label} on by {by}: {reason}. Held work stays queued. `{} go` lifts it.", cmd());
     if !stopping.is_empty() {
         text.push_str(&format!(" Asked to stop: {}.", stopping.join(", ")));
     }
@@ -321,9 +371,17 @@ pub fn go(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String, S
     gate.allow(&Ask { action: "go".into(), agent: asker, facts: "lift the hold".into(), words: None, replay })?;
     let _g = store.lock()?;
     let was = store.hold(0, now());
+    let yielding = crate::resources::manual_yield(store);
+    if yielding && gate.gated("yield") && !gate.gated("go") {
+        return Err("manual yield requires approval, use yield off first".into());
+    }
+    if yielding {
+        crate::resources::set_yield(store, false)?;
+    }
     store.set_hold(None)?;
     Ok(match was {
         Some(h) => format!("hold lifted (was {}: {}, for {})", h.by, h.reason, human(now() - h.since)),
+        None if yielding => "manual yield lifted".into(),
         None => "no hold was on".into(),
     })
 }
@@ -348,6 +406,7 @@ fn start_runner(store: &Store, root: &Path) -> Result<String, String> {
         .map_err(|e| describe("start a runner: open its log", &log_path, &e))?;
     let log2 = log.try_clone().map_err(|e| describe("start a runner: share its log", &log_path, &e))?;
     let mut command = std::process::Command::new(&exe);
+    command.env_remove("AGENTQ_PROJECT").env_remove(env_var("AGENT"));
     if let Some(config) = crate::app::RUNNER_CONFIG.get() {
         command.env("AGENTQ_CONFIG", config);
     }

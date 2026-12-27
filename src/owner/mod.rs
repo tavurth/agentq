@@ -35,6 +35,9 @@ pub use decide::{decide, notices_for};
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct OwnerRules {
+    /// Yield while an outside program carries an owner flag.
+    pub yield_on_interactive: bool,
+    pub resume_after_s: u64,
     /// `auto`, `touch-id`, `polkit`, `sudo`, `tty` or `none`.
     pub approver: String,
     pub session: Option<session::Session>,
@@ -54,6 +57,8 @@ pub struct OwnerRules {
 impl Default for OwnerRules {
     fn default() -> Self {
         OwnerRules {
+            yield_on_interactive: false,
+            resume_after_s: 15,
             approver: "auto".into(),
             session: None,
             gated: vec!["priority".into()],

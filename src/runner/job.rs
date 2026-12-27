@@ -137,7 +137,7 @@ pub fn run(r: &Runner, ticket: &str, notes: &[String]) {
 /// The fingerprint the queue recorded for the binary at `path`, while it is
 /// still that build.
 pub fn recorded_fingerprint(r: &Runner, path: &str) -> String {
-    let record = fingerprint::records(&r.store).remove(path);
+    let record = fingerprint::record(&r.store, path);
     let (_, valid) = binary_state(&r.root.join(path), record.as_ref().map(|x| x.built_at));
     record.filter(|_| valid).map_or_else(|| "unrecorded (built outside the queue)".into(), |x| x.fingerprint)
 }
@@ -155,7 +155,7 @@ pub fn changed_since_built(r: &Runner, job: &Job, path: &str) -> Option<String> 
     if !job.rebuilt {
         return None;
     }
-    let record = fingerprint::records(&r.store).remove(path);
+    let record = fingerprint::record(&r.store, path);
     let (_, valid) = binary_state(&r.root.join(path), record.as_ref().map(|x| x.built_at));
     let built_in = job.built_in.as_deref().unwrap_or("its batch");
     match record {

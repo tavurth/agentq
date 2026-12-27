@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{load_state, read_state, save_json, Store};
+use crate::store::Store;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Claim {
@@ -59,18 +59,18 @@ pub fn inside(p: &str, dir: &str) -> bool {
 impl Claims {
     /// The claims to show; a file that cannot be read is warned of and shown empty.
     pub fn load(store: &Store) -> Claims {
-        load_state(&store.path("claims.json"), "the claims")
+        store.load_setting("claims.json", "the claims")
     }
 
     /// The claims to change, under the state lock: a file that cannot be
     /// read is an error, never written over.
     pub fn load_to_change(store: &Store) -> Result<Claims, String> {
-        read_state(&store.path("claims.json"), "the claims")
+        store.read_setting("claims.json", "the claims")
     }
 
     /// Written whole, under the state lock the caller holds.
     pub fn save(&self, store: &Store) -> Result<(), String> {
-        save_json(&store.path("claims.json"), self, "save the claims to")
+        store.save_setting("claims.json", self, "save the claims to")
     }
 
     /// Adds paths to the agent's claim. Ready unless the agent says

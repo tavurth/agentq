@@ -18,7 +18,7 @@ pub struct Session {
     pub socket: PathBuf,
 }
 
-fn peer(stream: &UnixStream) -> io::Result<u32> {
+pub(crate) fn peer(stream: &UnixStream) -> io::Result<u32> {
     #[cfg(target_os = "linux")]
     {
         let mut cred = std::mem::MaybeUninit::<libc::ucred>::uninit();

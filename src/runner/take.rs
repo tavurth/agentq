@@ -18,7 +18,7 @@ impl Runner {
     /// started. None when there is nothing to do, or when the lock cannot be
     /// taken or the action's jobs cannot be marked (said once): the lane
     /// looks again at its next turn.
-    pub(super) fn take(&self, lane: &str) -> Option<(Action, String)> {
+    pub(super) fn take(&self, lane: &str) -> Option<(Action, String, crate::resources::Permit)> {
         // A negative poll may defer new work until the next tick. A positive
         // poll always rechecks the queue and hold under the state lock.
         let held = self.store.hold(self.rules.hold.max_s, now()).map(|h| format!("held: {}", h.reason));
@@ -37,11 +37,19 @@ impl Runner {
             }
         };
         let waiting = |j: &Job| {
-            held.is_some()
-                && j.waiting == held
-                && (self.rules.held_lane(lane) || (self.rules.held_lane(build) && self.still_needs_build(j)))
+            crate::workflow::unchanged_wait(j, &self.store)
+                || (held.is_some()
+                    && j.waiting == held
+                    && (self.rules.held_lane(lane) || (self.rules.held_lane(build) && self.still_needs_build(j))))
         };
-        if !self.store.pending().iter().any(|j| candidate(j) && !waiting(j)) {
+        let pending = self.store.pending();
+        let mut potential = pending.iter().filter(|j| candidate(j) && !waiting(j)).peekable();
+        potential.peek()?;
+        let yielding = crate::resources::interactive(self);
+        if held.is_none()
+            && (yielding || crate::resources::manual_yield(&self.store))
+            && potential.all(|j| crate::resources::still_yielding(j, &self.rules, yielding))
+        {
             return None;
         }
         let graph = self.graph();
@@ -49,8 +57,15 @@ impl Runner {
         let lock = self.store.lock();
         let g =
             lock.map_err(|e| warn_once(&format!("run: no job starts until the state lock can be taken: {e}"))).ok()?;
+        if self.stop.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
         let t = now();
         let mut jobs: Vec<_> = self.store.pending().iter().filter(|j| candidate(j)).cloned().collect();
+        crate::workflow::settle(&self.store, &mut jobs, t)?;
+        if jobs.is_empty() {
+            return None;
+        }
         let decisions = self.decisions(&jobs, &graph);
         let claims = Claims::load(&self.store);
         self.settle(&mut jobs, &decisions, &claims, t);
@@ -68,14 +83,15 @@ impl Runner {
             first: &first,
             exts: &self.exts,
         };
-        let p = plan::plan(lane, &ctx);
+        let (p, permit) = crate::resources::admit(lane, &ctx, &self.store, yielding);
+
         self.say_waiting(lane, &jobs, &p.waiting, &decisions, &first, t);
         let action = p.action?;
         let batch = self.store.next_batch(&g);
         let batch = batch
             .map_err(|e| warn_once(&format!("run: no job starts until the batch counter can be kept: {e}")))
             .ok()?;
-        self.mark_started(&action, &batch, t).then_some((action, batch))
+        self.mark_started(&action, &batch, t).then_some((action, batch, permit))
     }
 
     /// Queued jobs that cannot run (their binary's decision is to fail)
