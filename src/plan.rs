@@ -240,7 +240,7 @@ pub fn plan(lane: &str, ctx: &Ctx) -> Plan {
     }
     let mut ready: Vec<(&Job, Option<String>)> = Vec::new();
     for j in &queued {
-        if let Some((reason, why)) = ctx.hold.as_ref().zip(held_anyway(j, ctx)) {
+        if let Some((reason, why)) = ctx.hold.as_ref().zip(held_anyway(j, ctx.rules, ctx.exts)) {
             out.waiting.push((j.ticket.clone(), format!("held: {reason} ({why})")));
             continue;
         }
@@ -271,9 +271,9 @@ pub fn plan(lane: &str, ctx: &Ctx) -> Plan {
 }
 
 /// A job its kind (`hold_unless`) or its handler keeps waiting under a hold in any lane: why.
-fn held_anyway(job: &Job, ctx: &Ctx) -> Option<String> {
-    let kind = ctx.rules.kinds.get(&job.kind)?;
-    kind.held_anyway(&job.args).or_else(|| crate::extension::of(ctx.exts, kind)?.held(job, kind))
+pub(crate) fn held_anyway(job: &Job, rules: &Rules, exts: &[Box<dyn Extension>]) -> Option<String> {
+    let kind = rules.kinds.get(&job.kind)?;
+    kind.held_anyway(&job.args).or_else(|| crate::extension::of(exts, kind)?.held(job, kind))
 }
 
 fn cargo_action(first: &Job, ready: &[(&Job, Option<String>)], ctx: &Ctx) -> Action {

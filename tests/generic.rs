@@ -194,3 +194,58 @@ fn the_built_in_defaults_queue_any_command_line_and_refuse_an_empty_one() {
     let empty = agentq::cli::request(&r, "ada", "run", vec![], None, "t2", 0.0).unwrap_err();
     assert!(empty.contains("give a command line"), "{empty}");
 }
+
+#[test]
+fn owner_hold_stops_the_group_and_keeps_waiting_tickets() {
+    use std::time::{Duration, Instant};
+
+    let s = scratch("owner_hold");
+    let (mut r, _) = plain_runner(&s);
+    let base = CONFIG.split_once("[kinds.ask]").unwrap().0;
+    let config = s.root.join("agentq.toml");
+    let text = format!("{base}\n[hold]\nlanes = [\"slow\"]");
+    std::fs::write(&config, &text).unwrap();
+    r.rules = Rules::parse(&text, "test").unwrap();
+    r.exec = Box::new(agentq::exec::RealExec);
+    let script = "sh -c 'trap \"\" TERM; echo $$ > child; exec sleep 10' & wait";
+    r.rules.kinds.get_mut("e2e").unwrap().command = vec!["sh".into(), "-c".into(), script.into()];
+    let active = submit(&r, "A", &["e2e"], None);
+    let queued = submit(&r, "B", &["e2e"], None);
+    let other = submit(&r, "C", &["lint"], None);
+    r.store.update(&other, |j| j.status = Status::Running).unwrap();
+    let hold = |args: &[&str]| {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_agentq"))
+            .env_remove("AGENTQ_AGENT")
+            .env_remove("AGENTQ_DIR")
+            .arg("--config")
+            .arg(&config)
+            .arg("hold")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| r.tick("slow"));
+        let start = Instant::now();
+        let child: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(s.root.join("child")).ok().and_then(|s| s.trim().parse().ok()) {
+                break pid;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        hold(&["--agent", "B"]);
+        assert!(!job(&r, &active).cancel);
+        hold(&[]);
+        assert!(running.join().unwrap());
+        assert_eq!(job(&r, &active).status, Status::Cancelled);
+        assert_eq!(job(&r, &queued).status, Status::Queued);
+        assert!(!job(&r, &other).cancel);
+        let stopped = Instant::now();
+        while agentq::exec::alive(child) {
+            assert!(stopped.elapsed() < Duration::from_secs(2), "child survived hold");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+}

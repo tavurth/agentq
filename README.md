@@ -38,7 +38,7 @@ that are not theirs. agentq puts every heavy job behind one runner:
   instead of failing, and the board names the file and its claimer.
 - **Estimates.** Every job says when it should start and how long it takes,
   from past runs.
-- **The owner.** `hold` / `go` pause new work; `priority` puts one agent's
+- **The owner.** `hold` cancels active work and pauses starts in held lanes, and `go` resumes queued work; `priority` puts one agent's
   jobs first for a while; commands the config gates need the owner's approval,
   and agents may ask for them.
 - **Cargo, optionally.** With a `[cargo]` section: requests of one shape merge
@@ -215,7 +215,7 @@ release --agent NAME [PATHS]  drop claims (all, and the plan, with no paths)
 claims [--stale] [--json]     who claims what; --stale: when each would be released
 notices --agent NAME [--all]  your news not yet seen (reading marks it seen, nothing is
                               deleted); --all: the whole archive kept
-hold [--reason WHY] / go      pause new work in the held lanes / lift it
+hold [--reason WHY] / go      owner cancels active jobs and pauses starts / lift it
 switch [NAME [on|off]]        the owner's switches, which jobs read
 priority AGENT [--for 30m]    the owner: AGENT's jobs start first (ends by itself)
 priority --agent ME --for 30m --why WHY   an agent asks for its own
@@ -364,6 +364,10 @@ can give.
   queue (`[outside]`). The boundary that holds is the one the operating system
   draws: a finger on the sensor or a password in the system's dialog. The
   terminal code and `sudo` are conveniences for the owner, not a boundary.
+- **Owner holds.** An owner hold requests cancellation of active tickets
+  covered by the lane and kind rules. Queued tickets keep their places.
+  `go` does not retry cancelled tickets. Holds with an agent identity
+  (`--agent` or the agent environment variable) only pause new starts.
 - **Ungated by default.** `hold` and `go` are not gated (an agent may pause
   the queue for a measurement); add them to `owner.gated` to gate them.
 

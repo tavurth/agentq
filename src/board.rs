@@ -93,7 +93,7 @@ fn hold_line(s: &mut String, store: &Store, rules: &Rules, now: f64) {
     let lanes = if rules.hold.lanes.is_empty() { "all".into() } else { rules.hold.lanes.join(", ") };
     let _ = writeln!(
         s,
-        "HOLD on for {} by {}: {} (stops lanes {lanes}; running jobs finish; `{} go` lifts it)",
+        "HOLD on for {} by {}: {} (stops lanes {lanes}; `{} go` lifts it)",
         human(now - h.since),
         h.by,
         h.reason,

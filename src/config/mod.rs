@@ -125,7 +125,7 @@ impl Default for Lane {
 #[serde(deny_unknown_fields, default)]
 pub struct HoldRules {
     /// Lanes a hold stops starting new work in (empty: every lane);
-    /// running jobs always finish.
+    /// an owner hold also cancels active jobs in these lanes.
     pub lanes: Vec<String>,
     /// A hold lifts by itself after this many seconds; 0 keeps it until lifted.
     pub max_s: u64,

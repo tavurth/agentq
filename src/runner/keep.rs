@@ -12,10 +12,18 @@ impl Runner {
     /// Changes one job under the lock ([`crate::store::Store::update`]); a
     /// lock or file that fails is said once, and the job is none.
     pub(crate) fn update(&self, ticket: &str, f: impl FnOnce(&mut Job)) -> Option<Job> {
-        self.store.update(ticket, f).unwrap_or_else(|e| {
-            self.said(ticket, &e);
-            None
-        })
+        self.store
+            .update(ticket, |j| {
+                f(j);
+                // A cancellation can race a retry or the end of a command.
+                if j.cancel && !j.status.active() {
+                    j.finish(&crate::exec::Exit::Cancelled, crate::store::now());
+                }
+            })
+            .unwrap_or_else(|e| {
+                self.said(ticket, &e);
+                None
+            })
     }
 
     /// Writes the job's file; whether it was written (a failure said once).

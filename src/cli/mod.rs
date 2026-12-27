@@ -248,7 +248,13 @@ pub fn cancel(store: &Store, ticket: &str) -> Result<String, String> {
 
 /// `hold [--reason WHY]`: nothing new starts in the held lanes; gated
 /// when the config says (`owner.gated` holds `hold`).
-pub fn hold(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String, String> {
+pub fn hold(
+    store: &Store,
+    rules: &Rules,
+    exts: &[Box<dyn Extension>],
+    gate: &Gate,
+    mut args: Vec<String>,
+) -> Result<String, String> {
     let asker = asker(&mut args)?;
     let reason = take_flag(&mut args, "--reason").unwrap_or_else(|| match args.is_empty() {
         true => "held".into(),
@@ -264,13 +270,45 @@ pub fn hold(store: &Store, gate: &Gate, mut args: Vec<String>) -> Result<String,
         replay,
     };
     gate.allow(&ask)?;
+    let owner = asker.is_none();
     let by = asker.unwrap_or_else(|| "owner".into());
     let _g = store.lock()?;
     store.set_hold(Some(&Hold { reason: reason.clone(), by: by.clone(), since: now() }))?;
-    Ok(format!(
-        "HOLD on by {by}: {reason}. Running jobs finish; nothing new starts; submits still queue. `{} go` lifts it.",
-        cmd()
-    ))
+    // Runner::take uses the same lock. Every affected ticket is either
+    // still queued or already visible here, including merged builds.
+    let mut stopping = Vec::new();
+    let mut errors = Vec::new();
+    if owner {
+        for mut job in store.jobs().into_iter().filter(|j| j.status.active()) {
+            let lane = match job.status {
+                Status::Building => rules.build_lane(),
+                _ => rules.kinds.get(&job.kind).map_or("", |k| k.lane()),
+            };
+            if !rules.held_lane(lane) && crate::plan::held_anyway(&job, rules, exts).is_none() {
+                continue;
+            }
+            if !job.cancel {
+                job.cancel = true;
+                job.notes.push(format!("cancelled by owner hold: {reason}"));
+                if let Err(e) = store.write_job(&job) {
+                    errors.push(e);
+                }
+            }
+            let path = store.results(&job.ticket).join("cancel");
+            match std::fs::write(&path, "hold") {
+                Ok(()) => stopping.push(job.ticket),
+                Err(e) => errors.push(describe("ask the runner to stop: write", &path, &e)),
+            }
+        }
+    }
+    let mut text = format!("HOLD on by {by}: {reason}. Held work stays queued. `{} go` lifts it.", cmd());
+    if !stopping.is_empty() {
+        text.push_str(&format!(" Asked to stop: {}.", stopping.join(", ")));
+    }
+    if !errors.is_empty() {
+        return Err(format!("{text}\n{}", errors.join("\n")));
+    }
+    Ok(text)
 }
 
 /// `go`: lifts the hold; gated when the config says (`go`).

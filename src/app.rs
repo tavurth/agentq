@@ -66,7 +66,7 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
   {c} priority                   who has it, until when
   {c} requests                   requests put to the owner, the last day
   {c} approve ID / {c} refuse ID [--why W]   the owner, at their terminal: decide a request
-  {c} hold [--reason WHY]        nothing new starts (running jobs finish); `{c} go` lifts it
+  {c} hold [--reason WHY]        owner stops active work and pauses starts in held lanes; `{c} go` lifts it
   {c} go
   {c} switch [NAME [on|off]]     the owner's switches, which jobs read; setting one may need the owner
   {c} claim --agent NAME PATHS... [--next WHAT --in 15m]   unready until `{c} ready`
@@ -277,7 +277,7 @@ pub fn dispatch(
             ask_through_runner(store, root);
             ok(out?)
         }
-        "hold" => ok(cli::hold(store, &gate, args)?),
+        "hold" => ok(cli::hold(store, rules, env.exts, &gate, args)?),
         "go" => ok(cli::go(store, &gate, args)?),
         "claim" => ok(cli_claims::claim(store, root, args)?),
         "release" => ok(cli_claims::release(store, root, args)?),

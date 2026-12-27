@@ -47,6 +47,7 @@ pub fn standing(r: &Runner, changed: &[String]) -> Vec<Block> {
 pub fn check(
     r: &Runner,
     batch: &str,
+    tickets: &[String],
     crates: &BTreeSet<String>,
     members: &BTreeSet<String>,
     changed: &[String],
@@ -87,7 +88,7 @@ pub fn check(
         timeout_s: 1800,
         log: dir.join("ready_check.log"),
         stdout: Some(dir.join("ready_check.json")),
-        cancel_when: Vec::new(),
+        cancel_when: tickets.iter().map(|t| r.cancel_file(t)).collect(),
         stop_when: Vec::new(),
     };
     crate::store::or_warn(
@@ -96,6 +97,9 @@ pub fn check(
         &spec.log,
     );
     let exit = r.exec.run(&spec);
+    if exit == crate::exec::Exit::Cancelled {
+        return Vec::new();
+    }
     let out = cargo_json::parse(&fs::read_to_string(dir.join("ready_check.json")).unwrap_or_default(), &r.root, &graph);
     crate::store::append(&spec.log, &format!("{}== exit: {exit}\n", out.diagnostics_section()));
     let blocks: Vec<Block> = out

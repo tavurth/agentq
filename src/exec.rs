@@ -83,8 +83,15 @@ pub trait Exec: Send + Sync {
 /// cancel ends everything it started.
 pub struct RealExec;
 
+fn cancelled(spec: &RunSpec) -> bool {
+    !spec.cancel_when.is_empty() && spec.cancel_when.iter().all(|p| p.exists())
+}
+
 impl Exec for RealExec {
     fn run(&self, spec: &RunSpec) -> Exit {
+        if cancelled(spec) {
+            return Exit::Cancelled;
+        }
         let log = match OpenOptions::new().create(true).append(true).open(&spec.log) {
             Ok(f) => f,
             Err(e) => return Exit::NotRun(format!("cannot open {}: {e}", spec.log.display())),
@@ -123,14 +130,15 @@ impl Exec for RealExec {
                 Ok(None) => {}
                 Err(e) => return Exit::NotRun(format!("lost the child: {e}")),
             }
-            let cancelled = !spec.cancel_when.is_empty() && spec.cancel_when.iter().all(|p| p.exists());
+            let cancelled = cancelled(spec);
             if let Some(why) = spec.stop_when.iter().find_map(|p| crate::limits::stop_asked(p)) {
-                end_group(pid, &mut child);
+                end_group(pid, &mut child, Duration::from_secs(5));
                 return Exit::Stopped(why);
             }
             let timed_out = spec.timeout_s > 0 && start.elapsed() > Duration::from_secs(spec.timeout_s);
             if cancelled || timed_out {
-                end_group(pid, &mut child);
+                let held = cancelled && spec.cancel_when.iter().any(|p| std::fs::read(p).is_ok_and(|v| v == b"hold"));
+                end_group(pid, &mut child, if held { Duration::from_millis(300) } else { Duration::from_secs(5) });
                 return if cancelled { Exit::Cancelled } else { Exit::Timeout(spec.timeout_s) };
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -138,14 +146,14 @@ impl Exec for RealExec {
     }
 }
 
-/// TERM to the whole group, KILL five seconds later if it is still there.
-fn end_group(pid: i32, child: &mut std::process::Child) {
+/// Allow the leader to clean up, then kill any remaining group members.
+fn end_group(pid: i32, child: &mut std::process::Child, grace: Duration) {
     // SAFETY: a signal to a process group this process made.
     unsafe { libc::kill(-pid, libc::SIGTERM) };
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + grace;
     while Instant::now() < until {
         if let Ok(Some(_)) = child.try_wait() {
-            return;
+            break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }

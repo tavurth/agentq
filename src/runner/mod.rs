@@ -207,7 +207,7 @@ impl Runner {
         let crates = jobs.iter().flat_map(|j| ctx.scope(j).crates).collect();
         let members = jobs.iter().map(|j| j.agent.clone()).collect();
         let (changed, _) = self.readiness();
-        let blocks = crate::readiness::check::check(self, batch, &crates, &members, &changed);
+        let blocks = crate::readiness::check::check(self, batch, tickets, &crates, &members, &changed);
         if blocks.is_empty() {
             return false;
         }
