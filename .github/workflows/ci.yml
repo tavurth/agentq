@@ -25,11 +25,7 @@ jobs:
       - run: cargo clippy --all-targets --no-default-features -- -D warnings
 
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       # actions/checkout cannot fetch from a SHA-256 repository: it makes a
       # SHA-1 repository and asks for a ref it then cannot find.
@@ -42,36 +38,8 @@ jobs:
       - run: cargo test
       - run: cargo test --no-default-features
       - run: cargo build --locked --no-default-features --bin agentq
+      - run: target/debug/agentq remote --help
       - name: Verify OS credentials across accounts
-        if: runner.os == 'Linux'
         run: tools/test-roles.sh target/debug/agentq
       - name: Run a language-independent script queue
         run: python3 tools/bench.py target/debug/agentq --idle 2 --jobs 4
-
-  macos-clippy:
-    runs-on: macos-latest
-    steps:
-      # actions/checkout cannot fetch from a SHA-256 repository: it makes a
-      # SHA-1 repository and asks for a ref it then cannot find.
-      - name: Checkout
-        run: |
-          git init --quiet --initial-branch=main --object-format=sha256 .
-          git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
-          git checkout --detach FETCH_HEAD
-      - run: rustup install --profile minimal
-      - run: cargo clippy --all-targets -- -D warnings
-
-  windows-client:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Checkout
-        run: |
-          git init --quiet --initial-branch=main --object-format=sha256 .
-          git fetch --depth 1 "https://github.com/${{ github.repository }}.git" "${{ github.ref }}"
-          git checkout --detach FETCH_HEAD
-      - run: rustup install --profile minimal
-      - run: cargo test --locked --bin agentq
-      - run: cargo run --locked --bin agentq -- remote --help

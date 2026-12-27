@@ -331,8 +331,8 @@ name, may hold them under a hold whatever their lane, and may add commands
 - Windows builds the SSH client. The local worker requires Unix process
   groups and peer credentials. See [remote operation](docs/remote.md).
 
-- macOS and Linux: the queue is plain Rust over files and processes; CI
-  runs the tests on both.
+- Workers run on Linux and macOS. CI runs on Linux only, with both default
+  and minimal features. Run native checks locally for platform-specific changes.
 - **Touch ID** (macOS) has approved real requests by hand; its availability
   check runs in the tests. If it misbehaves, set `owner.approver = "tty"`.
 - **polkit** and **sudo** approvers are compiled only; neither has been run
