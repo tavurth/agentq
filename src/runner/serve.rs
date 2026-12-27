@@ -7,7 +7,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::exec::Exit;
-use crate::job::Status;
 use crate::names::cmd;
 use crate::owner::Asked;
 use crate::runner::Runner;
@@ -18,10 +17,16 @@ impl Runner {
     /// limit. A state lock it cannot take is an error: the runner does not start.
     pub fn recover(&self) -> Result<(), String> {
         let _g = self.store.lock()?;
-        for mut j in self.store.unfinished().into_iter().filter(|j| j.status.active()) {
-            if j.attempts + 1 < self.rules.runner.max_attempts {
+        for mut j in self.store.unfinished() {
+            if j.cancel {
+                // A restart may race the cancellation. A queued ticket
+                // carrying this flag can never be selected by the planner.
+                j.finish(&Exit::Cancelled, now());
+            } else if !j.status.active() {
+                continue;
+            } else if j.attempts + 1 < self.rules.runner.max_attempts {
                 j.attempts += 1;
-                j.status = Status::Queued;
+                j.requeue();
                 j.notes.push("the runner stopped while this ran; queued again".into());
             } else {
                 j.notes.push("the runner stopped while this ran, too many times".into());
@@ -36,10 +41,7 @@ impl Runner {
     pub fn prune(&self) {
         let age = self.rules.runner.prune_logs_after_days as f64 * 86400.0;
         let t = now();
-        for j in self.store.jobs().into_iter().filter(|j| j.status.done() && j.log.is_some()) {
-            if t - j.finished.unwrap_or(t) < age {
-                continue;
-            }
+        for j in self.store.select_jobs(|j| j.status.done() && j.log.is_some() && t - j.finished.unwrap_or(t) >= age) {
             let _ = std::fs::remove_file(self.store.results(&j.ticket).join("log"));
             if let Some(b) = &j.batch {
                 let _ = std::fs::remove_dir_all(self.store.root.join("batches").join(b));
@@ -96,7 +98,7 @@ impl Runner {
     }
 
     fn idle(&self) -> bool {
-        self.store.unfinished().is_empty()
+        self.store.pending().is_empty()
     }
 
     /// Runs until idle for the rules' time, or until its own binary is
@@ -153,8 +155,7 @@ impl Runner {
                 if now() - idle_since > self.rules.runner.idle_exit_s as f64 {
                     self.stop.store(true, Ordering::Relaxed);
                 }
-                let active = self.store.unfinished().iter().any(|j| j.status.active());
-                if own_exe_mtime() != exe_at && !active {
+                if own_exe_mtime() != exe_at && !self.store.pending().iter().any(|j| j.status.active()) {
                     replaced = true;
                     self.stop.store(true, Ordering::Relaxed);
                 }

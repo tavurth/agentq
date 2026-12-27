@@ -197,3 +197,51 @@ fn an_app_run_gets_its_untimed_args_unless_timed_and_must_name_its_workdir() {
     assert!(job(&r, &t2).notes.iter().any(|n| n.contains("timed: run without --threads 2")));
     assert_eq!(job(&r, &t1).status, Status::Passed);
 }
+
+#[test]
+fn held_build_rechecks_restored_inputs_and_allows_any_on_an_open_lane() {
+    use agentq::store::{now, Hold};
+    let s = scratch("held_restore");
+    let mut rules = test_rules();
+    rules.hold.lanes = vec!["build".into()];
+    let (r, calls) = runner(&s, rules, build_behaviour(s.root.clone()));
+    let source = "crates/b/src/lib.rs";
+    let original = fs::read_to_string(s.root.join(source)).unwrap();
+    submit(&r, "A", &["shot", "scene"], None);
+    drain(&r);
+    touch(&s.root, source, "changed");
+    r.store.set_hold(Some(&Hold { reason: "quiet".into(), by: "owner".into(), since: now() })).unwrap();
+    let pending = submit(&r, "B", &["shot", "scene"], Some("built"));
+    drain(&r);
+    assert_eq!(job(&r, &pending).waiting.as_deref(), Some("held: quiet"));
+    // A cold runner can establish the same mismatch from the job files.
+    // Once known, a poll needs neither git status nor readiness parsing.
+    let (mut second, _) = runner(&s, r.rules.clone(), build_behaviour(s.root.clone()));
+    second.changed = Box::new(|| panic!("polled readiness for a held build"));
+    let decisions = second.decisions(&second.store.unfinished(), &second.graph());
+    assert!(matches!(decisions[&pending], Decision::Build(_)));
+    assert!(!second.tick("gpu"));
+    let quick = submit(&r, "C", &["shot", "scene"], Some("any"));
+    drain(&r);
+    assert_eq!(job(&r, &quick).status, Status::Passed);
+    assert_eq!(job(&r, &pending).status, Status::Queued);
+    touch(&s.root, source, &original);
+    drain(&r);
+    assert_eq!(job(&r, &pending).status, Status::Passed);
+    assert_eq!(calls.lock().unwrap().iter().filter(|c| c.program == "cargo").count(), 1);
+}
+
+#[test]
+fn unchanged_snapshots_do_not_replace_the_cache() {
+    use std::os::unix::fs::MetadataExt;
+    let s = scratch("stable_hash");
+    let store = agentq::store::Store::open(&s.root.join("queue")).unwrap();
+    let files = vec!["crates/b/src/lib.rs".to_string()];
+    let before = fingerprint::snapshot(&store, &s.root, &files);
+    let cache = store.path("hash_cache.json");
+    let old = fs::File::open(&cache).unwrap();
+    assert_eq!(fingerprint::snapshot(&store, &s.root, &files), before);
+    assert_eq!(old.metadata().unwrap().ino(), fs::metadata(&cache).unwrap().ino());
+    touch(&s.root, &files[0], "edited");
+    assert_ne!(fingerprint::snapshot(&store, &s.root, &files), before);
+}

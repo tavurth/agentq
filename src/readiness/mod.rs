@@ -305,7 +305,8 @@ pub fn assess(
     let cache_path = store.path("parse_cache.json");
     let mut cache: ParseCache = read_json(&cache_path).unwrap_or_default();
     let rules_at = rules_hash(rules);
-    if cache.rules != rules_at {
+    let mut dirty = cache.rules != rules_at;
+    if dirty {
         cache = ParseCache { rules: rules_at, files: BTreeMap::new() };
     }
     let mut out = Vec::new();
@@ -321,6 +322,7 @@ pub fn assess(
             Some((m, s, fault)) if *m == stamp && *s == meta.len() => fault.clone(),
             _ => {
                 let fault = tier1_fault(root, f, rules);
+                dirty = true;
                 cache.files.insert(f.clone(), (stamp, meta.len(), fault.clone()));
                 fault
             }
@@ -335,8 +337,12 @@ pub fn assess(
         };
         out.push(Block { path: f.clone(), owner: claims.owner(f).map(String::from), why });
     }
-    cache.files.retain(|k, _| files.contains(k));
-    crate::store::warned(write_json(&cache_path, &cache));
+    let keep: std::collections::BTreeSet<_> = files.iter().collect();
+    let before = cache.files.len();
+    cache.files.retain(|k, _| keep.contains(k));
+    if dirty || before != cache.files.len() {
+        crate::store::warned(write_json(&cache_path, &cache));
+    }
     out
 }
 
@@ -352,7 +358,9 @@ pub fn notify(store: &Store, blocks: &[Block]) {
         let who = b.owner.as_deref().unwrap_or("unclaimed");
         notices::tell(store, who, Channel::Readiness, &format!("{}: {}", b.path, b.why));
     }
-    crate::store::warned(write_json(&seen_path, &blocks.to_vec()));
+    if seen != blocks {
+        crate::store::warned(write_json(&seen_path, &blocks.to_vec()));
+    }
 }
 
 /// The agent's notices, cleared as read.

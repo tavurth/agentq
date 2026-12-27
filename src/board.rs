@@ -215,9 +215,10 @@ pub fn all_waits(
 ) -> BTreeMap<String, f64> {
     let lane_of = |j: &Job| -> &str { rules.kinds.get(&j.kind).map_or(rules.build_lane(), |k| k.lane()) };
     let mut out = BTreeMap::new();
+    let ordered = plan::order(jobs, rules, first);
     for (lane, l) in &rules.lanes {
         let running: Vec<&Job> = jobs.iter().filter(|j| j.status.active() && lane_of(j) == lane).collect();
-        let queued: Vec<&Job> = plan::order(jobs, rules, first).into_iter().filter(|j| lane_of(j) == lane).collect();
+        let queued: Vec<&Job> = ordered.iter().copied().filter(|j| lane_of(j) == lane).collect();
         out.extend(estimate::waits(&running, &queued, timings, rules, l.slots, now));
     }
     out

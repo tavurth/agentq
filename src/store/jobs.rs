@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use crate::job::Job;
@@ -23,13 +23,13 @@ struct State {
     /// The folder's time when last listed.
     folder: Option<SystemTime>,
     /// Each file's time and size when read, and the job read (none: did not parse).
-    unfinished: Vec<Job>,
     files: BTreeMap<PathBuf, (SystemTime, u64, Option<Job>)>,
+    unfinished: Arc<[Job]>,
 }
 
 impl Kept {
     /// Every job in `dir`, read again only where it changed.
-    pub fn jobs(&self, dir: &Path, unfinished_only: bool) -> Vec<Job> {
+    fn refresh(&self, dir: &Path) -> MutexGuard<'_, State> {
         // Poisoned only by a panic in another thread while it read the jobs.
         let mut s = self.0.lock().expect("the kept jobs' lock is not poisoned");
         // Its time before the listing: a write during it moves the time on.
@@ -52,12 +52,19 @@ impl Kept {
             let mut unfinished: Vec<Job> =
                 files.values().filter_map(|(_, _, j)| j.as_ref()).filter(|j| !j.status.done()).cloned().collect();
             unfinished.sort_by_key(Job::number);
-            *s = State { folder, files, unfinished };
+            *s = State { folder, files, unfinished: unfinished.into() };
         }
-        if unfinished_only {
-            return s.unfinished.clone();
-        }
-        let mut jobs: Vec<Job> = s.files.values().filter_map(|(_, _, j)| j.clone()).collect();
+        s
+    }
+
+    pub fn pending(&self, dir: &Path) -> Arc<[Job]> {
+        self.refresh(dir).unfinished.clone()
+    }
+
+    pub fn select(&self, dir: &Path, keep: impl Fn(&Job) -> bool) -> Vec<Job> {
+        let s = self.refresh(dir);
+        let mut jobs: Vec<Job> =
+            s.files.values().filter_map(|(_, _, j)| j.as_ref()).filter(|j| keep(j)).cloned().collect();
         jobs.sort_by_key(Job::number);
         jobs
     }

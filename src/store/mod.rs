@@ -211,12 +211,28 @@ impl Store {
 
     /// Every job, in ticket order.
     pub fn jobs(&self) -> Vec<Job> {
-        self.kept.jobs(&self.root.join("jobs"), false)
+        self.select_jobs(|_| true)
+    }
+
+    pub(crate) fn select_jobs(&self, keep: impl Fn(&Job) -> bool) -> Vec<Job> {
+        self.kept.select(&self.root.join("jobs"), keep)
+    }
+
+    /// The limit estimator uses only successful runs with identical arguments.
+    pub(crate) fn past_runs(&self, jobs: &[Job]) -> Vec<Job> {
+        let requests: std::collections::BTreeSet<_> =
+            jobs.iter().filter(|j| j.status.active() && j.expect_s.is_none()).map(|j| (&j.kind, &j.args)).collect();
+        self.select_jobs(|j| j.status == crate::job::Status::Passed && requests.contains(&(&j.kind, &j.args)))
     }
 
     /// Queued and active tickets in ticket order, excluding completed history.
     pub fn unfinished(&self) -> Vec<Job> {
-        self.kept.jobs(&self.root.join("jobs"), true)
+        self.pending().to_vec()
+    }
+
+    /// Shared across lane polls until a job file changes.
+    pub(crate) fn pending(&self) -> std::sync::Arc<[Job]> {
+        self.kept.pending(&self.root.join("jobs"))
     }
 
     /// Changes one job under the lock; the job as changed, none for no such

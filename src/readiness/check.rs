@@ -36,6 +36,9 @@ pub fn standing(r: &Runner, changed: &[String]) -> Vec<Block> {
         return Vec::new();
     }
     let state: CheckState = read_json(&r.store.path("check_state.json")).unwrap_or_default();
+    if state.blocks.is_empty() {
+        return Vec::new();
+    }
     match state.key == state_key(r, changed) {
         true => state.blocks,
         false => Vec::new(),

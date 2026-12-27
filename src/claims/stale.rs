@@ -137,10 +137,10 @@ pub fn sweep(store: &Store, root: &Path, rules: &ClaimRules, now: f64) -> Result
     }
     let touch = |p: &str, after: f64| last_touch(root, p, after);
     let stale: Vec<Verdict> =
-        assess(&claims, &store.jobs(), rules, now, &touch).into_iter().filter(|v| v.stale(rules, now)).collect();
+        assess(&claims, &store.pending(), rules, now, &touch).into_iter().filter(|v| v.stale(rules, now)).collect();
     let _g = store.lock()?;
     let mut claims = Claims::load_to_change(store)?;
-    let jobs = store.jobs();
+    let jobs = store.pending();
     let mut out = Vec::new();
     for v in stale.iter().filter(|v| !busy(&jobs, &v.agent)) {
         let before = claims.claims.len();
@@ -231,7 +231,7 @@ pub fn board_section(s: &mut String, store: &Store, now: f64) {
 pub fn report(store: &Store, root: &Path, rules: &ClaimRules, now: f64) -> String {
     let claims = Claims::load(store);
     let touch = |p: &str, after: f64| last_touch(root, p, after);
-    let mut verdicts = assess(&claims, &store.jobs(), rules, now, &touch);
+    let mut verdicts = assess(&claims, &store.pending(), rules, now, &touch);
     verdicts.sort_by(|a, b| a.due(rules).total_cmp(&b.due(rules)));
     let mut s = String::new();
     for v in &verdicts {

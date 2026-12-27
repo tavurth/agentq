@@ -173,7 +173,7 @@ fn settle(r: &Runner, sh: &Shared, job: &Job, claims: &Claims) -> Option<Vec<Str
 
 /// Each tested requester's binaries, a few requesters at a time.
 fn run_test_slots(r: &Runner, out: &Output, to_test: Vec<TestRun>) {
-    let slots = crate::runner::slots::allowed(&r.rules, &r.store.unfinished()).min(to_test.len().max(1));
+    let slots = crate::runner::slots::allowed(&r.rules, &r.store.pending()).min(to_test.len().max(1));
     let beside = (slots > 1).then(|| format!("test binaries run beside other requesters', {slots} at a time"));
     crate::runner::slots::in_slots(to_test, slots, |(ticket, req, mut own)| {
         own.extend(beside.clone());

@@ -186,7 +186,7 @@ impl Runner {
     /// Blocked jobs waited too long: the owner and the claimers told once
     /// past `blocked_tell_s`, the job failed past `blocked_max_s`.
     pub fn watch_blocked(&self, now: f64) {
-        for j in self.store.unfinished().iter().filter(|j| j.status == Status::Queued) {
+        for j in self.store.pending().iter().filter(|j| j.status == Status::Queued) {
             let Some(b) = &j.blocked else { continue };
             let lim = self.rules.limits_for(&j.kind);
             let waited = now - b.since;

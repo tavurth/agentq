@@ -90,6 +90,10 @@ struct HashCache(BTreeMap<String, (u128, u64, String)>);
 /// Hashes of `files` now; unchanged files by their mtime and size from the
 /// cache, so a check is cheap. A missing file hashes as `missing`.
 pub fn snapshot(store: &Store, root: &Path, files: &[String]) -> Snapshot {
+    if files.is_empty() {
+        return Snapshot::new();
+    }
+    let mut dirty = false;
     let cache_path = store.path("hash_cache.json");
     let mut cache: HashCache = read_json(&cache_path).unwrap_or_default();
     let mut out = Snapshot::new();
@@ -105,13 +109,16 @@ pub fn snapshot(store: &Store, root: &Path, files: &[String]) -> Snapshot {
             Some((m, s, h)) if *m == mtime && *s == meta.len() => h.clone(),
             _ => {
                 let h = fs::read(&path).map(|b| blake3::hash(&b).to_hex().to_string()).unwrap_or("missing".into());
+                dirty = true;
                 cache.0.insert(f.clone(), (mtime, meta.len(), h.clone()));
                 h
             }
         };
         out.insert(f.clone(), hash);
     }
-    crate::store::warned(write_json(&cache_path, &cache));
+    if dirty {
+        crate::store::warned(write_json(&cache_path, &cache));
+    }
     out
 }
 

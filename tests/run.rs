@@ -166,3 +166,22 @@ fn a_timeout_and_a_signal_are_said_as_they_were() {
     assert_eq!((j1.status, j1.exit.as_deref(), j1.code), (Status::Failed, Some("timeout after 300 s (killed)"), None));
     assert_eq!((j2.exit.as_deref(), agentq::cli::exit_of(&j2)), (Some("signal 9"), 1));
 }
+
+#[test]
+fn recovery_finishes_interrupted_cancellations_without_retrying() {
+    let s = scratch("recover_cancel");
+    let (r, calls) = runner(&s, test_rules(), Box::new(|_| Exit::Code(0)));
+    for status in [Status::Running, Status::Building, Status::Queued] {
+        let t = submit(&r, "A", &["check", "-p", "a"], None);
+        r.store
+            .update(&t, |j| {
+                j.status = status;
+                j.cancel = true;
+            })
+            .unwrap();
+        r.recover().unwrap();
+        assert_eq!(job(&r, &t).status, Status::Cancelled);
+    }
+    assert!(r.store.unfinished().is_empty());
+    assert!(calls.lock().unwrap().is_empty());
+}

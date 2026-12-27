@@ -116,8 +116,10 @@ pub fn submit(
     let timings = store.timings();
     let est = estimate::of(&job, &timings, rules);
     let first = crate::priority::Grants::load(store).first(now());
-    let wait =
-        crate::board::all_waits(&store.jobs(), rules, &timings, &first, now()).get(&job.ticket).copied().unwrap_or(0.0);
+    let wait = crate::board::all_waits(&store.pending(), rules, &timings, &first, now())
+        .get(&job.ticket)
+        .copied()
+        .unwrap_or(0.0);
     let mut out = format!("{}\nqueued: {} (agent {})", job.ticket, job.line(), job.agent);
     if let Some(n) = &job.needs {
         out.push_str(&format!(", needs {n}"));
@@ -279,7 +281,7 @@ pub fn hold(
     let mut stopping = Vec::new();
     let mut errors = Vec::new();
     if owner {
-        for mut job in store.jobs().into_iter().filter(|j| j.status.active()) {
+        for mut job in store.unfinished().into_iter().filter(|j| j.status.active()) {
             let lane = match job.status {
                 Status::Building => rules.build_lane(),
                 _ => rules.kinds.get(&job.kind).map_or("", |k| k.lane()),

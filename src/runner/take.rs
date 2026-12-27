@@ -21,11 +21,7 @@ impl Runner {
     pub(super) fn take(&self, lane: &str) -> Option<(Action, String)> {
         // A negative poll may defer new work until the next tick. A positive
         // poll always rechecks the queue and hold under the state lock.
-        let held = self
-            .store
-            .hold(self.rules.hold.max_s, now())
-            .filter(|_| self.rules.held_lane(lane))
-            .map(|h| format!("held: {}", h.reason));
+        let held = self.store.hold(self.rules.hold.max_s, now()).map(|h| format!("held: {}", h.reason));
         let build = self.rules.build_lane();
         // A binary can move between build and run as inputs change. Each
         // open lane checks its own candidates, even if the other is held.
@@ -40,7 +36,12 @@ impl Runner {
                 lane == kind.lane() || (kind.on_binary() && !j.rebuilt && lane == build)
             }
         };
-        if !self.store.unfinished().iter().any(|j| candidate(j) && (held.is_none() || j.waiting != held)) {
+        let waiting = |j: &Job| {
+            held.is_some()
+                && j.waiting == held
+                && (self.rules.held_lane(lane) || (self.rules.held_lane(build) && self.still_needs_build(j)))
+        };
+        if !self.store.pending().iter().any(|j| candidate(j) && !waiting(j)) {
             return None;
         }
         let graph = self.graph();
@@ -49,8 +50,7 @@ impl Runner {
         let g =
             lock.map_err(|e| warn_once(&format!("run: no job starts until the state lock can be taken: {e}"))).ok()?;
         let t = now();
-        let mut jobs = self.store.unfinished();
-        jobs.retain(candidate);
+        let mut jobs: Vec<_> = self.store.pending().iter().filter(|j| candidate(j)).cloned().collect();
         let decisions = self.decisions(&jobs, &graph);
         let claims = Claims::load(&self.store);
         self.settle(&mut jobs, &decisions, &claims, t);

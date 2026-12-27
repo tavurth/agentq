@@ -6,6 +6,7 @@ pub mod batch;
 pub mod build;
 pub mod cargo;
 pub mod env;
+mod held;
 pub mod job;
 mod keep;
 pub mod prebuild;
@@ -54,6 +55,7 @@ pub struct Runner {
     /// The project's handlers of custom kinds.
     pub exts: Vec<Box<dyn Extension>>,
     auto: Mutex<Option<Readiness>>,
+    mismatches: Mutex<BTreeMap<String, held::Mismatch>>,
     pub(crate) stop: AtomicBool,
 }
 
@@ -80,6 +82,7 @@ impl Runner {
             graph: Mutex::new(None),
             changed,
             auto: Mutex::new(None),
+            mismatches: Mutex::default(),
             exts: Vec::new(),
             stop: AtomicBool::new(false),
         }
@@ -120,7 +123,8 @@ impl Runner {
 
     /// Each queued binary job's freshness.
     pub fn decisions(&self, jobs: &[Job], graph: &Graph) -> BTreeMap<String, Decision> {
-        let records = fingerprint::records(&self.store);
+        let mut records = None;
+        let mut checked = std::collections::BTreeSet::new();
         let mut current: BTreeMap<String, fingerprint::Snapshot> = BTreeMap::new();
         let mut out = BTreeMap::new();
         for j in jobs.iter().filter(|j| j.status == Status::Queued && !j.rebuilt) {
@@ -129,13 +133,33 @@ impl Runner {
             };
             let Some(bin) = &kind.binary else { continue };
             let path = bin.path();
-            let snap = current.entry(path.clone()).or_insert_with(|| {
-                fingerprint::snapshot(&self.store, &self.root, &fingerprint::inputs(&self.root, bin, graph))
+            let needs = Self::needs(j, kind);
+            let (at, records) = records.get_or_insert_with(|| {
+                (held::stamp(&self.store.path("binaries.json")), fingerprint::records(&self.store))
             });
-            let asked = kind.binary_needs.as_deref().or(j.needs.as_deref()).unwrap_or(&kind.default_needs);
-            let needs = Needs::parse(asked).unwrap_or(Needs::Built);
-            let (exists, valid) = binary_state(&self.root.join(&path), records.get(&path).map(|r| r.built_at));
-            out.insert(j.ticket.clone(), fingerprint::decide(&needs, exists, records.get(&path), valid, snap, graph));
+            let built = records.get(&path);
+            let (exists, valid) = binary_state(&self.root.join(&path), built.map(|r| r.built_at));
+            let empty = fingerprint::Snapshot::new();
+            let snap = if matches!(needs, Needs::Any) || (!valid && !matches!(needs, Needs::Fingerprint(_))) {
+                &empty
+            } else {
+                current.entry(path.clone()).or_insert_with(|| {
+                    fingerprint::snapshot(&self.store, &self.root, &fingerprint::inputs(&self.root, bin, graph))
+                })
+            };
+            let decision = fingerprint::decide(&needs, exists, built, valid, snap, graph);
+            if needs == Needs::Built
+                && matches!(decision, Decision::Build(_))
+                && checked.insert(path.clone())
+                && self.rules.held_lane(self.rules.build_lane())
+                && !self.rules.held_lane(kind.lane())
+                && self.store.hold(self.rules.hold.max_s, now()).is_some()
+                && let (Some(at), Some(record)) = (at.as_ref(), built)
+                && let Some(m) = held::Mismatch::find(self, &path, record, snap, at.clone())
+            {
+                self.mismatches.lock().expect(POISONED).insert(path, m);
+            }
+            out.insert(j.ticket.clone(), decision);
         }
         out
     }
