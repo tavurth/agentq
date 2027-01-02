@@ -6,10 +6,25 @@ Run `agentq where` first. It shows the executable, project root, selected
 config, state directory, runner PID when available, control socket and caller
 UID without starting a worker. For a script, use `agentq where --json`.
 
+Use `agentq studio` to see the studio board from any directory.
+Use `agentq studio watch` or `agentq studio board --json` for other views.
+Built-in commands win name collisions. Use `--project NAME` in that case.
+A shared installation can also provide an `agentq-projects.toml` beside the
+real executable in the same format as the user registry below. User entries
+win and only the user registry can set a default.
+
+After explicit registry entries, names match a running queue by its project
+folder name, then `$HOME/src/NAME/agentq.toml`. Two live matches require
+an explicit selection. Runners publish temporary records under `active/`
+beside the user registry. For cross-account discovery, an administrator can
+create a trusted `agentq-active/` directory beside the real executable,
+writable only by the runner account and readable by the intended clients.
+Only queues configured for shared control publish there.
+
 Place **one** explicit selector before the command. The first matching
 source wins.
 
-1. `--config PATH` or `--project NAME`.
+1. `--config PATH` or `--project NAME` (including the shorthand).
 2. `AGENTQ_CONFIG`, then `AGENTQ_PROJECT`.
 3. The nearest `agentq.toml` in the working directory or a parent.
 4. The nearest `agentq.toml` above the executable's actual location.

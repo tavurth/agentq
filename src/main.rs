@@ -34,7 +34,7 @@ fn local(mut args: Vec<String>) {
         }
         return;
     }
-    match agentq::app::Setup::discover(&mut args) {
+    match agentq::discovery::discover_cli(&mut args) {
         Ok(setup) if args.first().is_some_and(|s| s == "where") => {
             match agentq::discovery::location(&setup, args.iter().any(|a| a == "--json")) {
                 Ok(output) => println!("{output}"),
@@ -44,7 +44,7 @@ fn local(mut args: Vec<String>) {
                 }
             }
         }
-        Ok(setup) => agentq::app::main_with(setup),
+        Ok(setup) => agentq::app::main_with_args(setup, args),
         Err(e) => {
             eprintln!("agentq: {e}");
             std::process::exit(2);

@@ -127,6 +127,7 @@ impl Runner {
         let exe_at = own_exe_mtime();
         let mut replaced = false;
         warned(write_atomic(&self.store.path("runner.pid"), std::process::id().to_string().as_bytes()));
+        let _registration = crate::discovery::live::publish(self);
         self.recover()?;
         self.prune();
         self.sweep_claims();

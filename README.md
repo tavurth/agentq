@@ -13,7 +13,7 @@ agents may not do alone with a finger on Touch ID.
 ![agentq board: three agents' claims (one unready), a running build, two tests waiting on the unready files, one agent with the owner's priority and another's priority request waiting for the owner](docs/board.png)
 
 [Why](#why) · [Install](#install) · [Quick start](#quick-start) ·
-[Non-Rust projects](#non-rust-projects) · [Commands](#commands) ·
+[Find a queue](#find-a-queue) · [Non-Rust projects](#non-rust-projects) · [Commands](#commands) ·
 [Config reference](docs/config.md) · [Extensions](#extensions) · [Platform status](#platform-status) ·
 [The owner's gate](#the-owners-gate-and-its-threat-model) · [State](#state) · [Building](#building)
 
@@ -191,6 +191,26 @@ paths, then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.agentq.
 
 launchd starts the runner again whenever it exits (idle, or replaced by a
 rebuilt binary). `launchctl bootout gui/$(id -u)/dev.agentq.myproject` stops it.
+
+## Find a queue
+
+Each running agentq registers its project by the name of its root folder.
+For a project called `studio`, run any of these from another directory.
+
+```sh
+agentq studio                   # show the board
+agentq studio watch             # follow running and queued jobs
+agentq studio where             # check the root, config and runner PID
+agentq --project studio board   # explicit form
+```
+
+Registered aliases take precedence over live names. If two runners share
+a name, use `--config PATH` to choose the project. Use `--project NAME`
+when a folder name matches a command such as `watch`.
+
+When no runner matches, agentq also looks for `$HOME/src/NAME/agentq.toml`.
+For other locations or access from another account, see
+[project discovery and shared installations](docs/workflows.md#find-the-intended-queue).
 
 ## Non-Rust projects
 

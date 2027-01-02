@@ -17,25 +17,107 @@ struct Registry {
     projects: BTreeMap<String, PathBuf>,
 }
 
-fn registered(name: Option<&str>) -> Result<Option<PathBuf>, String> {
+pub(crate) mod live;
+pub(crate) static LIVE_STATE: OnceLock<PathBuf> = OnceLock::new();
+static LIVE_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+fn user_dir() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")));
-    let Some(path) = dir.map(|d| d.join("agentq/projects.toml")) else {
-        return if name.is_some() { Err("no user config directory".into()) } else { Ok(None) };
-    };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if name.is_none() && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    let reg: Registry = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let Some(key) = name.or(reg.default.as_deref()) else { return Ok(None) };
-    let config = reg.projects.get(key).ok_or_else(|| format!("unknown project {key:?} in {}", path.display()))?;
-    if !config.is_absolute() {
-        return Err(format!("project {key:?} requires an absolute config path in {}", path.display()));
+    dir.map(|d| d.join("agentq"))
+}
+
+fn registered(name: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let user = user_dir().map(|d| d.join("projects.toml"));
+    // Shared installations may publish names, never a default queue.
+    let shared = name
+        .and_then(|_| std::env::current_exe().ok()?.canonicalize().ok())
+        .map(|exe| exe.with_file_name("agentq-projects.toml"));
+    for path in [user, shared].into_iter().flatten() {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let reg: Registry = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let Some(key) = name.or(reg.default.as_deref()) else { continue };
+        let Some(config) = reg.projects.get(key) else {
+            if name.is_some() {
+                continue;
+            }
+            return Err(format!("unknown project {key:?} in {}", path.display()));
+        };
+        if !config.is_absolute() {
+            return Err(format!("project {key:?} requires an absolute config path in {}", path.display()));
+        }
+        return Ok(Some(config.clone()));
     }
-    Ok(Some(config.clone()))
+    if let Some(key) = name {
+        if let Some(config) = live::find(key)? {
+            return Ok(Some(config));
+        }
+        if Path::new(key).file_name().and_then(|s| s.to_str()) == Some(key)
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            let config = PathBuf::from(home).join("src").join(key).join(CONFIG);
+            if config.is_file() {
+                return Ok(Some(config));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn named(key: &str) -> Result<PathBuf, String> {
+    registered(Some(key))?.ok_or_else(|| format!("unknown project {key:?}"))
+}
+
+/// Built-in commands take precedence over project names.
+fn is_command(first: &str) -> bool {
+    first.starts_with('-')
+        || matches!(first, "help" | "remote" | "owner-session")
+        || [
+            "submit",
+            "wait",
+            "result",
+            "log",
+            "cancel",
+            "priority",
+            "requests",
+            "approve",
+            "refuse",
+            "notices",
+            "board",
+            "kinds",
+            "switch",
+            "where",
+            "doctor",
+            "why",
+            "history",
+            "stats",
+            "replay",
+            "events",
+            "group",
+            "cancel-group",
+            "watch",
+            "resources",
+            "yield",
+            "pause",
+            "hold",
+            "go",
+            "claim",
+            "release",
+            "ready",
+            "unready",
+            "claims",
+            "fingerprint",
+            "run",
+            "stop",
+            "migrate",
+            "prune",
+        ]
+        .contains(&first)
 }
 
 fn nearest(dir: &Path) -> Option<PathBuf> {
@@ -55,6 +137,16 @@ fn choose(here: &Path, exe: Option<&Path>, read_only: bool) -> Result<Option<(Pa
 }
 
 pub fn discover(args: &mut Vec<String>) -> Result<Setup, String> {
+    discover_inner(args, false)
+}
+
+/// Only the standalone CLI knows the complete command set. Embedded
+/// applications can provide additional commands through extensions.
+pub fn discover_cli(args: &mut Vec<String>) -> Result<Setup, String> {
+    discover_inner(args, true)
+}
+
+fn discover_inner(args: &mut Vec<String>, shorthand: bool) -> Result<Setup, String> {
     let here = std::env::current_dir().map_err(|e| format!("could not read the current folder: {e}"))?;
     let explicit = match args.first().map(String::as_str) {
         Some(flag @ ("--config" | "--project")) => {
@@ -62,11 +154,18 @@ pub fn discover(args: &mut Vec<String>) -> Result<Setup, String> {
             let config = if flag == "--config" {
                 Some((PathBuf::from(value), "--config"))
             } else {
-                registered(Some(value))?.map(|p| (p, "--project"))
+                Some((named(value)?, "--project"))
             };
             args.drain(..2);
             config
         }
+        Some(key) if shorthand && !is_command(key) => registered(Some(key))?.map(|path| {
+            args.remove(0);
+            if args.is_empty() {
+                args.push("board".into());
+            }
+            (path, "--project")
+        }),
         _ => None,
     };
     let read_only = matches!(
@@ -96,13 +195,19 @@ pub fn discover(args: &mut Vec<String>) -> Result<Setup, String> {
     } else if let Some(p) = std::env::var_os("AGENTQ_CONFIG") {
         Some((p.into(), "AGENTQ_CONFIG"))
     } else if let Ok(key) = std::env::var("AGENTQ_PROJECT") {
-        registered(Some(&key))?.map(|p| (p, "AGENTQ_PROJECT"))
+        Some((named(&key)?, "AGENTQ_PROJECT"))
     } else if let Some(pair) = choose(&here, std::env::current_exe().ok().as_deref(), read_only)? {
         Some(pair)
     } else {
         registered(None)?.map(|p| (p, "registered default"))
     };
     let (root, config, source) = if let Some((path, source)) = chosen {
+        if path.as_os_str().is_empty()
+            && let Some(root) = LIVE_ROOT.get()
+        {
+            let _ = SOURCE.set(source);
+            return Ok(Setup { root: root.clone(), config: path, extensions: Vec::new() });
+        }
         let p = path.canonicalize().map_err(|e| format!("could not find the config {}: {e}", path.display()))?;
         if !p.is_file() {
             return Err(format!("{} is not a configuration file", p.display()));

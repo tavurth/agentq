@@ -39,6 +39,7 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
     let c = cmd();
     let mut s = format!(
         "{c}: the agents' job queue
+  {c} NAME [COMMAND [ARGS]]      select a project by name (default command: board)
   {c} submit --agent NAME [--needs built|any|crates=A,B|fingerprint=H] [--expect 20m] KIND [ARGS]
                                  queue a job; prints its ticket first, then its ETA;
                                  --expect: how long it takes, when you know it is long
@@ -94,6 +95,11 @@ pub fn main_with(setup: Setup) -> ! {
     if args.first().is_some_and(|s| s == "--config") {
         let _ = cli::take_flag(&mut args, "--config");
     }
+    main_with_args(setup, args)
+}
+
+/// Run the command left after project discovery.
+pub fn main_with_args(setup: Setup, mut args: Vec<String>) -> ! {
     let defaults = setup.config.as_os_str().is_empty();
     // The runner `submit` starts reads the same config.
     if !defaults {
@@ -150,7 +156,10 @@ pub fn main_with(setup: Setup) -> ! {
 
 /// The state folder: `{PREFIX}_DIR`, else the config's `project.state_dir`.
 pub fn state_dir(root: &Path, rules: &Rules) -> PathBuf {
-    env("DIR").map(PathBuf::from).unwrap_or_else(|| root.join(&rules.project.state_dir))
+    env("DIR")
+        .map(PathBuf::from)
+        .or_else(|| crate::discovery::LIVE_STATE.get().cloned())
+        .unwrap_or_else(|| root.join(&rules.project.state_dir))
 }
 
 /// What every command but the runner shares.

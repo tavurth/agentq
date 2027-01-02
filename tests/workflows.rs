@@ -111,6 +111,7 @@ fn discovery_from_installed_binary_and_registry_and_ambiguous_writes() {
             .env_remove("AGENTQ_CONFIG")
             .env_remove("AGENTQ_DIR")
             .env_remove("AGENTQ_PROJECT")
+            .env("HOME", &s.root)
             .env("XDG_CONFIG_HOME", s.root.join("config"))
             .env("AGENTQ_NO_AUTOSTART", "1")
             .current_dir(dir)
@@ -124,7 +125,23 @@ fn discovery_from_installed_binary_and_registry_and_ambiguous_writes() {
     assert_eq!(info["discovery"], "executable location");
     assert!(!run(&other, &["hold"]).status.success());
     assert!(!other.join(".agentq/hold.json").exists());
+    let auto = s.root.join("src/auto");
+    std::fs::create_dir_all(&auto).unwrap();
+    std::fs::copy(other.join("agentq.toml"), auto.join("agentq.toml")).unwrap();
+    assert!(run(&project, &["--project", "auto", "board"]).status.success());
+    assert!(!run(&project, &["--project", "../other", "board"]).status.success());
+    let short = run(&project, &["other", "where", "--json"]);
     let explicit = run(&other, &["--project", "other", "where", "--json"]);
+    assert_eq!(short.stdout, explicit.stdout);
+    assert!(run(&project, &["other", "board", "--json"]).status.success());
+    std::fs::write(
+        folder.join("agentq-projects.toml"),
+        format!("[projects]\nshared='{}'\nboard='/missing'\n", other.join("agentq.toml").display()),
+    )
+    .unwrap();
+    let board = run(&project, &["shared"]);
+    assert!(board.status.success(), "{board:?}");
+    assert_eq!(board.stdout, run(&other, &["board"]).stdout);
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&explicit.stdout).unwrap()["discovery"], "--project");
 }
 

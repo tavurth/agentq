@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 fn client(root: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_agentq"));
     c.current_dir(root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
         .env_remove("AGENTQ_DIR")
         .env_remove("AGENTQ_AGENT")
         .env_remove("AGENTQ_PROJECT")
@@ -36,6 +37,10 @@ fn run(root: &Path, args: &[&str]) -> String {
 }
 
 fn start(root: &Path, mode: &str) -> Worker {
+    start_with_registry(root, mode, &root.join("config"))
+}
+
+fn start_with_registry(root: &Path, mode: &str, registry: &Path) -> Worker {
     fs::write(
         root.join("agentq.toml"),
         format!(
@@ -62,11 +67,20 @@ command = ["/bin/sh","-c","exit 124"]
     )
     .unwrap();
     let mut c = client(root, &["run"]);
+    c.env("XDG_CONFIG_HOME", registry);
     let mut worker = Worker(c.env("AGENTQ_AGENT", "worker").stdout(Stdio::null()).spawn().unwrap());
     let start = Instant::now();
     loop {
         assert!(worker.0.try_wait().unwrap().is_none(), "runner exited early");
-        if agentq::socket::status(&root.join(".agentq")).contains("socket present") {
+        if agentq::socket::status(&root.join(".agentq")).contains("socket present")
+            && registry
+                .join("agentq/active")
+                .join(format!(
+                    "{}.json",
+                    blake3::hash(root.join(".agentq").canonicalize().unwrap().as_os_str().as_encoded_bytes())
+                ))
+                .exists()
+        {
             break;
         }
         assert!(start.elapsed() < Duration::from_secs(10), "no control socket");
@@ -235,4 +249,32 @@ fn repeated_clients_get_one_tip_on_stderr_without_changing_the_result() {
     }
     run(root, &["stop"]);
     assert!(worker.0.wait().unwrap().success());
+}
+
+#[test]
+fn live_project_names_follow_the_runner_lock() {
+    let s = common::scratch("live");
+    let registry = s.root.join("config");
+    let a = s.root.join("a/studio");
+    let b = s.root.join("b/studio");
+    for root in [&a, &b] {
+        fs::create_dir_all(root).unwrap();
+    }
+    let lookup = || {
+        client(&s.root, &["studio", "where", "--json"])
+            .env_remove("AGENTQ_CONFIG")
+            .env("HOME", &s.root)
+            .output()
+            .unwrap()
+    };
+    let mut first = start_with_registry(&a, "json", &registry);
+    let info = || serde_json::from_str::<serde_json::Value>(&good(lookup())).unwrap();
+    assert_eq!(info()["runner"], first.0.id());
+    let second = start_with_registry(&b, "json", &registry);
+    assert!(String::from_utf8_lossy(&lookup().stderr).contains("ambiguous project"));
+    drop(second);
+    assert_eq!(info()["runner"], first.0.id());
+    run(&a, &["stop"]);
+    first.0.wait().unwrap();
+    assert!(!lookup().status.success());
 }
