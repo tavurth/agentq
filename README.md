@@ -131,9 +131,24 @@ agentq unready --agent ada     # while a change spans several files
 agentq ready --agent ada       # when it is whole again
 ```
 
-Start `agentq wait TICKET` once per ticket and resume the same terminal
-session if your tool yields. Add `--progress` for status changes on stderr.
-Use `agentq why TICKET` to investigate a delay.
+Usually one ticket is enough. Start `agentq wait TICKET` once and resume
+the same terminal session if your tool yields. Add `--progress` for queue
+changes on stderr. Use `agentq why TICKET` to investigate a delay.
+
+For several independent jobs, use one wait for the group.
+
+```sh
+agentq wait t1 t2 t3 --any  # first completed ticket (default)
+agentq wait t1 t2 t3 --all  # print each result as it arrives
+```
+
+`--any` returns the earliest finished job's exit code. Other jobs continue.
+Leave completed tickets out of the next wait. `--all` returns the first
+nonzero exit code in completion order, or zero if all passed. Ties follow
+argument order. Repeated IDs count once. `--timeout S` covers the whole
+wait and exits 124 with the remaining statuses. Multi-ticket waits require
+an updated runner. If a busy runner reports an unknown `wait-many` command,
+let active jobs finish so it can switch to the new executable.
 
 The socket runner gives a tip on the fourth `wait`, `why` or `result` in
 30 seconds across all tickets in one agent session. It counts `board`
@@ -253,7 +268,7 @@ with a custom kind handler (see [Extensions](#extensions)).
 
 ```text
 submit --agent NAME [--needs N] [--expect 20m] KIND [ARGS]   queue a job; ticket first, then its ETA
-wait TICKET [--timeout S]     its result when done; exits with the job's code (124: still running)
+wait TICKET... [--any|--all] [--timeout S]  first result or stream all
 result TICKET [--json] / log TICKET   its result now (--json: as JSON) / its whole log
 cancel TICKET [--cascade]     cancel one request or also its dependents
 group NAME / cancel-group NAME [--cascade]  show progress or cancel outstanding work

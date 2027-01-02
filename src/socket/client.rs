@@ -164,11 +164,17 @@ pub(crate) fn forward(
     }
     let progress = request.args.iter().any(|arg| arg == "--progress");
     request.args.retain(|arg| arg != "--progress");
-    let base = request.args.len();
+    let mut tickets = crate::cli::multi::Tickets::parse(std::mem::take(&mut request.args))?;
+    // Older runners silently ignore extra arguments to wait. Use a distinct wire command.
+    let multi = tickets.pending.len() > 1;
+    if multi {
+        request.command = "wait-many".into();
+    }
     let mut token = String::new();
     let started = Instant::now();
     let mut stream = stream;
     loop {
+        request.args.clone_from(&tickets.pending);
         let left = limit.map(|s| s - started.elapsed().as_secs_f64()).unwrap_or(5.0);
         if progress && (token.is_empty() || left > 0.) {
             request.args.extend(["--progress-token".into(), token.clone()]);
@@ -178,6 +184,14 @@ pub(crate) fn forward(
         let answer = exchange(stream, &request, timeout, &path, owner)?;
         request.check_key = None;
         match answer {
+            Ok((data, -123)) if multi => {
+                let (ticket, text, code): (String, String, i32) =
+                    serde_json::from_str(&data).map_err(|e| e.to_string())?;
+                if let Some(result) = tickets.accept(&ticket, text, code)? {
+                    return Ok(Some(Ok(result)));
+                }
+            }
+            Ok((_, code)) if multi && code >= 0 => return Err("upgrade the runner for multi-ticket waits".into()),
             Ok((line, -126)) if progress => {
                 token = blake3::hash(line.as_bytes()).to_hex().to_string();
                 eprintln!("{line}");
@@ -199,7 +213,7 @@ pub(crate) fn forward(
             Ok((_, -124)) => (),
             _ => return Ok(Some(answer)),
         }
-        request.args.truncate(base);
+
         stream = connect(&path, owner)?.ok_or("runner stopped while waiting, repeat the wait")?;
     }
 }

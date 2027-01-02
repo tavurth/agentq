@@ -43,7 +43,7 @@ fn usage(exts: &[Box<dyn Extension>]) -> String {
   {c} submit --agent NAME [--needs built|any|crates=A,B|fingerprint=H] [--expect 20m] KIND [ARGS]
                                  queue a job; prints its ticket first, then its ETA;
                                  --expect: how long it takes, when you know it is long
-  {c} wait TICKET [--progress] [--timeout S]  changes on stderr, final result and exit code
+  {c} wait TICKET... [--any|--all] [--progress] [--timeout S]  first result (default) or stream all
   {c} result TICKET [--json]     its result now (status, exit, log, files, notes)
   {c} log TICKET                 its whole log
   {c} cancel TICKET              drop it, or stop it if running
@@ -283,11 +283,18 @@ pub fn dispatch(
                 .map_err(|e| e.to_string())?;
             let progress = args.iter().any(|s| s == "--progress");
             args.retain(|s| s != "--progress");
-            let t = ticket(&args)?.to_string();
-            if store.job(&t).is_some_and(|j| !j.status.done()) {
+            if timeout.is_some_and(|t| !t.is_finite()) {
+                return Err("wait timeout must be finite".into());
+            }
+            let tickets = cli::multi::Tickets::parse(args)?;
+            if tickets.read(store)?.iter().any(|j| !j.status.done()) {
                 cli::ensure_runner(store, root);
             }
-            cli::wait_with_progress(store, &t, timeout, progress.then_some(rules))
+            if tickets.pending.len() == 1 {
+                cli::wait_with_progress(store, &tickets.pending[0], timeout, progress.then_some(rules))
+            } else {
+                cli::multi::local(store, tickets, timeout, progress.then_some(rules))
+            }
         }
         "result" => {
             let json = args.iter().any(|a| a == "--json");

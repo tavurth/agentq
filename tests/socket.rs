@@ -285,3 +285,59 @@ fn live_project_names_follow_the_runner_lock() {
     first.0.wait().unwrap();
     assert!(!lookup().status.success());
 }
+
+#[test]
+fn multi_wait_keeps_other_jobs_pending_and_streams_each_result_once() {
+    for db in ["redb", "json"] {
+        let scratch = common::scratch(&format!("multi_{db}"));
+        let r = &scratch.root;
+        let mut worker = start(r, db);
+        run(r, &["pause"]);
+        for _ in 0..2 {
+            run(r, &["submit", "--agent", "a", "true"]);
+        }
+        let pending = client(r, &["wait", "t1", "t2", "--any", "--timeout", "0"]).output().unwrap();
+        assert_eq!(pending.status.code(), Some(124));
+        assert_eq!(String::from_utf8_lossy(&pending.stdout).trim(), "t1 queued\nt2 queued");
+        let mut waiting = client(r, &["wait", "t1", "t2", "--progress", "--timeout", "5"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::BufRead;
+        let mut line = String::new();
+        std::io::BufReader::new(waiting.stderr.as_mut().unwrap()).read_line(&mut line).unwrap();
+        assert!(line.starts_with("t1 queued"), "{line}");
+        run(r, &["cancel", "t2"]);
+        let first = waiting.wait_with_output().unwrap();
+        assert_eq!(first.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&first.stdout).starts_with("t2 "));
+        let queued = client(r, &["result", "t1", "--json"]).output().unwrap();
+        assert_eq!(queued.status.code(), Some(3));
+        assert!(String::from_utf8_lossy(&queued.stdout).contains("queued"));
+        for flag in ["--any", "t9999"] {
+            assert!(!client(r, &["wait", "t2", "--all", flag]).output().unwrap().status.success());
+        }
+        let mut all =
+            client(r, &["wait", "--all", "t1", "t2", "t2", "--timeout", "8"]).stdout(Stdio::piped()).spawn().unwrap();
+        let mut reader = std::io::BufReader::new(all.stdout.take().unwrap());
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("t2 "), "{line}");
+        assert!(all.try_wait().unwrap().is_none());
+        run(r, &["go"]);
+        let rest = reader.lines().map(Result::unwrap).collect::<Vec<_>>().join("\n");
+        assert!(rest.contains("t1 a ") && !rest.contains("t2 a "), "{rest}");
+        assert_eq!(all.wait().unwrap().code(), Some(2));
+        run(r, &["submit", "--agent", "a", "exit"]);
+        let failed = client(r, &["wait", "t3", "t1", "--all", "--timeout", "8"]).output().unwrap();
+        assert_eq!(failed.status.code(), Some(124));
+        assert!(String::from_utf8_lossy(&failed.stdout).contains("failed"));
+        run(r, &["stop"]);
+        assert!(worker.0.wait().unwrap().success());
+        if db == "json" {
+            let local = client(r, &["wait", "t1", "t2", "--any"]).output().unwrap();
+            assert_eq!(local.status.code(), Some(2), "{local:?}");
+        }
+    }
+}

@@ -2,6 +2,7 @@
 //! Claims and readiness are in `cli_claims`.
 
 pub mod claims;
+pub(crate) mod multi;
 
 use std::os::unix::process::CommandExt;
 use std::path::Path;

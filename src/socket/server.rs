@@ -155,15 +155,15 @@ impl Server {
             let tip = if req.command == "board" {
                 "Tip: use agentq wait TICKET instead of repeatedly loading the board."
             } else {
-                "Tip: start agentq wait TICKET once per ticket. Resume existing terminal sessions."
+                "Tip: usually one ticket is enough. Resume your wait. For several, use agentq wait t1 t2 --any or --all."
             };
             send_reply(stream, Ok((tip.into(), -127))).map_err(|e| e.to_string())?;
         }
         crate::names::set_caller(req.agent);
         let env = Env { root: &runner.root, rules: &runner.rules, store: &runner.store, exts: &runner.exts };
         let command = req.command.as_str();
-        if command == "wait" {
-            return self.wait(runner, req.args);
+        if matches!(command, "wait" | "wait-many") {
+            return self.wait(runner, req.args, command == "wait-many");
         }
         if command == "stop" {
             if !req.args.is_empty() || crate::names::env("AGENT").is_some() {
@@ -214,23 +214,29 @@ impl Server {
         result
     }
 
-    fn wait(&self, runner: &Runner, mut args: Vec<String>) -> Reply {
+    fn wait(&self, runner: &Runner, mut args: Vec<String>, multi: bool) -> Reply {
         let seconds = crate::cli::take_flag(&mut args, "--timeout")
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|s| s.is_finite())
             .unwrap_or(5.0)
             .clamp(0.0, 5.0);
         let last = crate::cli::take_flag(&mut args, "--progress-token");
-        let ticket = args.first().ok_or("which ticket?")?;
+        use crate::cli::multi::{self, Tickets};
+        let tickets = Tickets::parse(args)?;
         let until = Instant::now() + Duration::from_secs_f64(seconds);
         loop {
             let seen = self.wake.seen();
-            let job = runner.store.job(ticket).ok_or_else(|| format!("no ticket {ticket}"))?;
-            if job.status.done() {
-                return crate::cli::wait(&runner.store, ticket, Some(0.0));
+            let jobs = tickets.read(&runner.store)?;
+            if let Some(job) = Tickets::completed(&jobs) {
+                let (text, code) = crate::cli::wait(&runner.store, &job.ticket, Some(0.))?;
+                if multi {
+                    let data = serde_json::to_string(&(&job.ticket, text, code)).map_err(|e| e.to_string())?;
+                    return Ok((data, -123));
+                }
+                return Ok((text, code));
             }
             if let Some(token) = &last {
-                let line = crate::cli::progress(&runner.store, &job, &runner.rules);
+                let line = multi::summary(&runner.store, &jobs, &runner.rules);
                 if token != blake3::hash(line.as_bytes()).to_hex().as_str() {
                     return Ok((line, -126));
                 }
@@ -240,7 +246,12 @@ impl Server {
                 return Ok((String::new(), -125));
             }
             if left.is_zero() {
-                let text = crate::cli::result_text(&job, crate::store::now());
+                if multi {
+                    return Ok((multi::timed_out(&jobs), -124));
+                }
+                let job = &jobs[0];
+                let ticket = &job.ticket;
+                let text = crate::cli::result_text(job, crate::store::now());
                 return Ok((
                     format!(
                         "{text}\n(still {} after the wait: {} wait {ticket} again)",

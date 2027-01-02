@@ -97,11 +97,23 @@ before resubmitting because the client does not retry mutating requests.
 
 ## Waiting and reminders
 
-Use one `agentq wait TICKET` per ticket. Add `--progress` to print the current
-status, hold, reason for waiting and active tickets when they change.
-Progress goes to stderr. The completed job's result and exit code are
-unchanged. If a tool returns a terminal session handle, resume that handle.
-A single command can appear many times in an interface as it waits.
+Usually one ticket is enough. Start `agentq wait TICKET` once and resume
+the same terminal session if your tool yields. Add `--progress` for queue
+changes on stderr. Use `agentq why TICKET` to investigate a delay.
+
+For several independent jobs, use one wait for the group.
+
+```sh
+agentq wait t1 t2 t3 --any  # first completed ticket (default)
+agentq wait t1 t2 t3 --all  # print each result as it arrives
+```
+
+`--any` returns the earliest finished job's exit code. Other jobs continue.
+Leave completed tickets out of the next wait. `--all` returns the first
+nonzero exit code in completion order, or zero if all passed. Ties follow
+argument order. Repeated IDs count once. `--timeout S` covers the whole
+wait and exits 124 with the remaining statuses. Multi-ticket waits require
+an updated runner.
 
 The socket worker sends a brief stderr tip on the fourth check in 30 seconds
 across tickets in the same agent session (`wait`, `why`, `result`) or the fourth `board` in that
