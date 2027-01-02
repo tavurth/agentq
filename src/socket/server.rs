@@ -153,9 +153,9 @@ impl Server {
             && self.reminders.due(caller, key, Instant::now())
         {
             let tip = if req.command == "board" {
-                "Tip: one agentq wait TICKET --progress reports changes without repeatedly loading the board."
+                "Tip: use agentq wait TICKET instead of repeatedly loading the board."
             } else {
-                "Tip: one agentq wait TICKET --progress is enough. Leave it open and reuse the same terminal session."
+                "Tip: start agentq wait TICKET once per ticket. Resume existing terminal sessions."
             };
             send_reply(stream, Ok((tip.into(), -127))).map_err(|e| e.to_string())?;
         }

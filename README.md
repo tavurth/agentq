@@ -131,10 +131,14 @@ agentq unready --agent ada     # while a change spans several files
 agentq ready --agent ada       # when it is whole again
 ```
 
-For a long job, start `agentq wait TICKET --progress` once. Leave it open
-and reattach to that same terminal session. It reports changes to stderr
-and preserves the final result on stdout. Use `agentq why TICKET` for a
-one-off explanation. See [waiting and reminders](docs/control.md#waiting-and-reminders).
+Start `agentq wait TICKET` once per ticket and resume the same terminal
+session if your tool yields. Add `--progress` for status changes on stderr.
+Use `agentq why TICKET` to investigate a delay.
+
+The socket runner gives a tip on the fourth `wait`, `why` or `result` in
+30 seconds across all tickets in one agent session. It counts `board`
+separately. Each reminder has a five-minute cooldown. Resuming a wait
+doesn't count. See [waiting and reminders](docs/control.md#waiting-and-reminders).
 
 Agents name themselves with `--agent NAME` or `AGENTQ_AGENT` (the prefix is
 configurable). `agentq help` lists every command.

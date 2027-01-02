@@ -243,6 +243,13 @@ fn repeated_clients_get_one_tip_on_stderr_without_changing_the_result() {
         assert!(!String::from_utf8_lossy(&out.stdout).contains("Tip:"));
     }
     for i in 1..=5 {
+        run(root, &["submit", "--agent", "a", "true"]);
+        let ticket = format!("t{}", i + 1);
+        let out = client(root, &["wait", &ticket, "--timeout", "0"]).env("AGENTQ_SESSION", "mixed").output().unwrap();
+        assert_eq!(out.status.code(), Some(124));
+        assert_eq!(String::from_utf8_lossy(&out.stderr).contains("Tip:"), i == 4);
+    }
+    for i in 1..=5 {
         let out = client(root, &["board"]).env("AGENTQ_SESSION", "board-test").output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stderr).contains("Tip:"), i == 4);
         assert!(out.status.success());

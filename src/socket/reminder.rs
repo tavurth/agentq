@@ -32,13 +32,8 @@ pub(super) fn key(command: &str, args: &[String]) -> Option<u64> {
             // SAFETY: zero requests the current process's session.
             unsafe { libc::getsid(0) }.to_string()
         });
-    let ticket = if command == "board" {
-        "board"
-    } else {
-        args.iter()
-            .find(|s| s.strip_prefix('t').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))?
-    };
-    let id = format!("{}\0{session}\0{ticket}", crate::names::env("AGENT").unwrap_or_default());
+    let group = if command == "board" { "board" } else { "tickets" };
+    let id = format!("{}\0{session}\0{group}", crate::names::env("AGENT").unwrap_or_default());
     Some(u64::from_le_bytes(blake3::hash(id.as_bytes()).as_bytes()[..8].try_into().unwrap()))
 }
 
@@ -85,6 +80,6 @@ mod tests {
         }
         assert!(key("board", &["--json".into()]).is_none());
         assert!(key("watch", &[]).is_none());
-        assert_ne!(key("wait", &["t1".into()]), key("wait", &["t2".into()]));
+        assert_eq!(key("wait", &["t1".into()]), key("wait", &["t2".into()]));
     }
 }

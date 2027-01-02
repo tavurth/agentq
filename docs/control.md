@@ -97,14 +97,14 @@ before resubmitting because the client does not retry mutating requests.
 
 ## Waiting and reminders
 
-Use one `agentq wait TICKET --progress` per ticket. It prints the current
+Use one `agentq wait TICKET` per ticket. Add `--progress` to print the current
 status, hold, reason for waiting and active tickets when they change.
 Progress goes to stderr. The completed job's result and exit code are
 unchanged. If a tool returns a terminal session handle, resume that handle.
 A single command can appear many times in an interface as it waits.
 
 The socket worker sends a brief stderr tip on the fourth check in 30 seconds
-for the same ticket (`wait`, `why`, `result`) or the fourth `board` in that
+across tickets in the same agent session (`wait`, `why`, `result`) or the fourth `board` in that
 window. It then stays quiet for five minutes for that key. There is no
 delay or penalty. JSON requests, internal wait retries and watch streams
 do not count. Clients without a connected runner receive no tip.
