@@ -111,14 +111,29 @@ pub(super) fn history(store: &Store) -> Result<Vec<Peak>, String> {
 
 struct Meter {
     store: Store,
+    totals: Mutex<BTreeMap<String, super::profile::Usage>>,
     running: Mutex<BTreeMap<i32, Peak>>,
 }
 
 impl Meter {
-    fn finish(&self, pid: i32, passed: bool) -> Result<(), String> {
+    fn finish(&self, pid: i32, passed: bool, measured: Option<(f64, u64)>) -> Result<(), String> {
         // Serialize read-modify-write with other command completions.
         let mut running = self.running.lock().expect("resource sampler");
         let Some(mut item) = running.remove(&pid) else { return Ok(()) };
+        {
+            let mut totals = self.totals.lock().expect("command totals");
+            for ticket in &item.tickets {
+                let total = totals.entry(ticket.clone()).or_default();
+                if let Some((cpu, rss)) = measured
+                    && item.tickets.len() == 1
+                {
+                    total.cpu_s += cpu;
+                    total.peak_rss_bytes = total.peak_rss_bytes.max(rss).max(item.rss_bytes);
+                } else {
+                    total.shared = true;
+                }
+            }
+        }
         if item.samples == 0 {
             return Ok(());
         }
@@ -137,21 +152,46 @@ impl Meter {
 impl Exec for Meter {
     fn run(&self, spec: &RunSpec) -> Exit {
         let mut child = None;
-        let exit = RealExec::observed(spec, |pid| {
-            child = Some(pid);
-            let tickets = spec
-                .cancel_when
-                .iter()
-                .filter_map(|path| Some(path.parent()?.file_name()?.to_str()?.to_owned()))
-                .collect();
-            let program =
-                std::path::Path::new(&spec.program).file_name().unwrap_or_default().to_string_lossy().into_owned();
-            self.running.lock().expect("resource sampler").insert(pid, Peak { tickets, program, ..Peak::default() });
-        });
+        let mut measured = None;
+        let exit = RealExec::observed(
+            spec,
+            |pid| {
+                child = Some(pid);
+                let tickets = spec
+                    .cancel_when
+                    .iter()
+                    .filter_map(|path| Some(path.parent()?.file_name()?.to_str()?.to_owned()))
+                    .collect();
+                let program =
+                    std::path::Path::new(&spec.program).file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.running
+                    .lock()
+                    .expect("resource sampler")
+                    .insert(pid, Peak { tickets, program, ..Peak::default() });
+            },
+            |cpu, rss| measured = Some((cpu, rss)),
+        );
         if let Some(pid) = child {
-            warned(self.finish(pid, exit.passed()));
+            warned(self.finish(pid, exit.passed(), measured));
         }
         exit
+    }
+
+    fn completed(&self, job: &crate::job::Job, rules: &Rules) {
+        // Serialize the profile read-modify-write across all lanes.
+        let mut totals = self.totals.lock().expect("command totals");
+        let Some(mut usage) = totals.remove(&job.ticket) else { return };
+        if job.status != crate::job::Status::Passed || usage.shared {
+            return;
+        }
+        let path = self.store.results(&job.ticket).join("gpu_seconds");
+        if path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 64) {
+            usage.gpu_s = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.);
+        }
+        warned(super::profile::History::save(&self.store, rules, job, usage));
     }
 
     fn observe(&self) {
@@ -175,7 +215,7 @@ impl Exec for Meter {
 
 pub(crate) fn executor(rules: &Rules, store: &Store) -> Box<dyn Exec> {
     if rules.resources.as_ref().is_some_and(|b| b.measure || b.learn) {
-        Box::new(Meter { store: store.clone(), running: Mutex::default() })
+        Box::new(Meter { store: store.clone(), running: Mutex::default(), totals: Mutex::default() })
     } else {
         Box::new(RealExec)
     }
@@ -194,5 +234,52 @@ mod tests {
         assert_eq!((runner.cpu_percent, runner.rss_bytes), (1.5, 9 * 1024));
         assert_eq!((jobs.processes, jobs.cpu_percent, jobs.rss_bytes), (2, 145.5, 47 * 1024));
         assert!(descendants(&rows, 77).is_none());
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use crate::job::Job;
+
+    #[test]
+    fn short_processes_survive_restart_and_missing_gpu_is_unknown() {
+        let dir = std::env::temp_dir().join(format!("agentq-profiles-{}", std::process::id()));
+        let store = Store::open(&dir).unwrap();
+        let rules = Rules::parse(&format!("{}\n[resources]\nlearn=true", crate::config::DEFAULTS), "test").unwrap();
+        for ticket in ["t1", "t2", "t3"] {
+            let exec = executor(&rules, &store);
+            let mut job = Job::new(ticket, "a", "run", vec!["secret-command".into()], None, now());
+            job.started = Some(now());
+            let out = store.results(ticket);
+            let spec = RunSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), if ticket == "t3" { "exit 1" } else { "exit 0" }.into()],
+                cwd: dir.clone(),
+                env: vec![],
+                timeout_s: 10,
+                log: out.join("log"),
+                stdout: None,
+                cancel_when: vec![out.join("cancel")],
+                stop_when: vec![],
+            };
+            if ticket == "t2" {
+                std::fs::write(out.join("gpu_seconds"), "0.125").unwrap();
+            }
+            let result = exec.run(&spec);
+            job.finish(&result, now());
+            exec.completed(&job, &rules);
+        }
+        let report = crate::resources::report(&store, &rules, true).unwrap();
+        assert!(!report.contains("secret-command"));
+        let json: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let records = json["command_profiles"].as_array().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["closest"], serde_json::json!(["t1", 100]));
+        assert_eq!(records[0]["usage"]["gpu_s"], 0.125);
+        assert!(records[1]["usage"]["gpu_s"].is_null());
+        assert!(records[0]["usage"]["cpu_s"].as_f64().unwrap() >= 0.);
+        assert!(records[0]["wall_s"].as_f64().unwrap() > 0.);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

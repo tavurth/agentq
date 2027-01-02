@@ -7,6 +7,7 @@ mod config;
 mod coordinator;
 mod learning;
 mod machine;
+pub(crate) mod profile;
 mod usage;
 pub(crate) use usage::executor;
 
@@ -161,7 +162,8 @@ pub(crate) fn still_yielding(job: &Job, rules: &Rules, interactive: bool) -> boo
 /// per dimension. Each member must fit, so filtering once before replanning
 /// also covers every combination it could choose from the remaining jobs.
 pub(crate) fn admit(lane: &str, ctx: &Ctx, store: &Store, interactive: bool) -> (Plan, Permit) {
-    let mut plan = plan::plan(lane, ctx);
+    let history_order = profile::History::load(store, ctx.rules);
+    let mut plan = plan::ranked(lane, ctx, &history_order);
     let yielding = interactive || manual_yield(store);
     if plan.action.is_none() || (!yielding && !enabled(ctx.rules)) {
         return (plan, None);
@@ -208,7 +210,7 @@ pub(crate) fn admit(lane: &str, ctx: &Ctx, store: &Store, interactive: bool) -> 
     if !blocked.is_empty() {
         let remaining: Vec<_> = ctx.jobs.iter().filter(|j| !blocked.contains_key(&j.ticket)).cloned().collect();
         let next = Ctx { jobs: &remaining, hold: ctx.hold.clone(), ..*ctx };
-        plan = plan::plan(lane, &next);
+        plan = plan::ranked(lane, &next, &history_order);
         plan.waiting.extend(blocked);
     }
     let (Some(pool), Some(action)) = (pool, &plan.action) else { return (plan, None) };
@@ -241,7 +243,7 @@ pub fn report(store: &Store, rules: &Rules, json: bool) -> Result<String, String
         return Ok(serde_json::json!({"enabled":enabled(rules),"machine":machine,"capacity":cap,"reserved":used,
             "reservations":items,"manual_yield":manual,"interactive":interactive,
             "runner":live.as_ref().map(|(r,_)|r),"children":live.as_ref().map(|(_,j)|j),"measure":measure,"sampled_peaks":peaks,
-            "learn":learn,"recommendations":costs})
+            "learn":learn,"recommendations":costs,"command_profiles":profile::History::read(store)?})
         .to_string());
     }
     let show = |n: Option<u64>| n.map_or("unknown".to_string(), |m| format!("{:.1} GiB", m as f64 / 1073741824.0));
@@ -271,6 +273,7 @@ pub fn report(store: &Store, rules: &Rules, json: bool) -> Result<String, String
             ));
         }
     }
+    s.push_str(&profile::History::read(store)?.summary());
     if !peaks.is_empty() {
         s.push_str("\nrecent sampled peaks:");
         for peak in peaks.iter().take(5) {

@@ -75,8 +75,16 @@ Linux, or [use a Windows, Linux or macOS client](docs/remote.md).
 A script-only installation can use `cargo install --path . --locked --no-default-features`.
 The installed executable needs the tools your project runs.
 
-Use [resource learning](docs/resources.md) to size reservations from sampled
-jobs. Compare [scheduling policies](docs/simulation.md) on recorded history
+Set `measure = true` under `[resources]` to record elapsed time, CPU time
+and peak memory. Run `agentq resources` to see recent commands and how
+closely they match previous runs. GPU time appears when the job reports it.
+
+Set `learn = true` to enable measurement and [adaptive scheduling](docs/resources.md#command-history-and-queue-order).
+The worker sizes reservations from sampled jobs and uses similar commands
+to estimate run times. Lighter jobs can move ahead within a priority tier.
+After 32 seconds, older tickets take precedence in ticket order.
+
+Compare [scheduling policies](docs/simulation.md) on recorded history
 before changing a live queue.
 
 ## Quick start

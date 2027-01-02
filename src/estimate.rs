@@ -72,9 +72,21 @@ pub fn waits(
     slots: usize,
     now: f64,
 ) -> BTreeMap<String, f64> {
+    ranked_waits(running, lane_jobs, timings, rules, slots, now, &Default::default())
+}
+pub(crate) fn ranked_waits(
+    running: &[&Job],
+    lane_jobs: &[&Job],
+    timings: &[Timing],
+    rules: &Rules,
+    slots: usize,
+    now: f64,
+    history: &crate::resources::profile::History,
+) -> BTreeMap<String, f64> {
+    let duration = |j: &Job| history.predict(j, rules).map_or_else(|| of(j, timings, rules).secs, |p| p.secs);
     let mut free: Vec<f64> = vec![0.0; slots.max(1)];
     let mut left: Vec<f64> =
-        running.iter().map(|j| (of(j, timings, rules).secs - (now - j.started.unwrap_or(now))).max(0.0)).collect();
+        running.iter().map(|j| (duration(j) - (now - j.started.unwrap_or(now))).max(0.0)).collect();
     left.sort_by(|a, b| b.total_cmp(a));
     for (slot, l) in free.iter_mut().zip(left) {
         *slot = l;
@@ -82,7 +94,7 @@ pub fn waits(
     let mut out = BTreeMap::new();
     let mut batches: BTreeMap<String, f64> = BTreeMap::new();
     for j in lane_jobs {
-        let est = of(j, timings, rules).secs;
+        let est = duration(j);
         let group = merge_group(j, rules);
         if let Some(start) = group.as_ref().and_then(|g| batches.get(g)) {
             out.insert(j.ticket.clone(), *start);

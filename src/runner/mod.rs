@@ -266,6 +266,7 @@ impl Runner {
             j.finish(exit, t);
             j.log = Some(self.store.results(ticket).join("log").to_string_lossy().into());
         })?;
+        self.exec.completed(&job, &self.rules);
         // A stopped run's time is not how long the request takes.
         if matches!(job.status, Status::Passed | Status::Failed) && !matches!(exit, Exit::Stopped(_)) {
             let secs = t - job.started.unwrap_or(t);

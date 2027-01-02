@@ -229,11 +229,16 @@ impl Ctx<'_> {
 }
 
 pub fn plan(lane: &str, ctx: &Ctx) -> Plan {
+    ranked(lane, ctx, &Default::default())
+}
+
+pub(crate) fn ranked(lane: &str, ctx: &Ctx, history: &crate::resources::profile::History) -> Plan {
     let mut out = Plan::default();
-    let queued: Vec<&Job> = order(ctx.jobs, ctx.rules, ctx.first)
+    let mut queued: Vec<&Job> = order(ctx.jobs, ctx.rules, ctx.first)
         .into_iter()
         .filter(|j| step(j, ctx.rules, ctx.decisions).is_some_and(|(l, _)| l == lane))
         .collect();
+    history.sort(&mut queued, ctx.rules, ctx.first, ctx.now);
     if let Some(reason) = ctx.hold.as_ref().filter(|_| ctx.rules.held_lane(lane)) {
         out.waiting = queued.iter().map(|j| (j.ticket.clone(), format!("held: {reason}"))).collect();
         return out;

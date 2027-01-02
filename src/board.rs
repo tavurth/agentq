@@ -136,14 +136,16 @@ fn running_section(s: &mut String, jobs: &[Job], timings: &[Timing], rules: &Rul
 
 fn queued_section(s: &mut String, store: &Store, jobs: &[Job], timings: &[Timing], rules: &Rules, now: f64) {
     let first = crate::priority::Grants::load(store).first(now);
-    let queued = plan::order(jobs, rules, &first);
+    let history = crate::resources::profile::History::load(store, rules);
+    let mut queued = plan::order(jobs, rules, &first);
+    history.sort(&mut queued, rules, &first, now);
     if queued.is_empty() {
         return;
     }
-    let waits = all_waits(jobs, rules, timings, &first, now);
+    let waits = ranked_waits(jobs, rules, timings, &first, now, &history);
     s.push_str("\nqueued:\n");
     for j in queued {
-        let est = estimate::of(j, timings, rules);
+        let est = history.predict(j, rules).map_or_else(|| estimate::of(j, timings, rules), |p| p.estimate());
         let start = waits.get(&j.ticket).map_or("?".into(), |w| format!("~{}", human(*w)));
         let star = if first.contains(&j.agent) { " (priority)" } else { "" };
         let _ = writeln!(
@@ -213,13 +215,24 @@ pub fn all_waits(
     first: &BTreeSet<String>,
     now: f64,
 ) -> BTreeMap<String, f64> {
+    ranked_waits(jobs, rules, timings, first, now, &Default::default())
+}
+pub(crate) fn ranked_waits(
+    jobs: &[Job],
+    rules: &Rules,
+    timings: &[Timing],
+    first: &BTreeSet<String>,
+    now: f64,
+    history: &crate::resources::profile::History,
+) -> BTreeMap<String, f64> {
     let lane_of = |j: &Job| -> &str { rules.kinds.get(&j.kind).map_or(rules.build_lane(), |k| k.lane()) };
     let mut out = BTreeMap::new();
-    let ordered = plan::order(jobs, rules, first);
+    let mut ordered = plan::order(jobs, rules, first);
+    history.sort(&mut ordered, rules, first, now);
     for (lane, l) in &rules.lanes {
         let running: Vec<&Job> = jobs.iter().filter(|j| j.status.active() && lane_of(j) == lane).collect();
         let queued: Vec<&Job> = ordered.iter().copied().filter(|j| lane_of(j) == lane).collect();
-        out.extend(estimate::waits(&running, &queued, timings, rules, l.slots, now));
+        out.extend(estimate::ranked_waits(&running, &queued, timings, rules, l.slots, now, history));
     }
     out
 }

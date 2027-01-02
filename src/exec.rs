@@ -79,6 +79,7 @@ pub trait Exec: Send + Sync {
     fn run(&self, spec: &RunSpec) -> Exit;
     /// Optional watchdog callback, shared by every active command.
     fn observe(&self) {}
+    fn completed(&self, _job: &crate::job::Job, _rules: &crate::config::Rules) {}
 }
 
 /// Runs the command for real, in its own process group so a timeout or a
@@ -91,12 +92,12 @@ fn cancelled(spec: &RunSpec) -> bool {
 
 impl Exec for RealExec {
     fn run(&self, spec: &RunSpec) -> Exit {
-        Self::observed(spec, |_| {})
+        Self::observed(spec, |_| {}, |_, _| {})
     }
 }
 
 impl RealExec {
-    pub(crate) fn observed(spec: &RunSpec, started: impl FnOnce(i32)) -> Exit {
+    pub(crate) fn observed(spec: &RunSpec, started: impl FnOnce(i32), measured: impl FnOnce(f64, u64)) -> Exit {
         if cancelled(spec) {
             return Exit::Cancelled;
         }
@@ -128,16 +129,32 @@ impl RealExec {
         let pid = child.id() as i32;
         started(pid);
         loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    return match (status.code(), status.signal()) {
-                        (Some(c), _) => Exit::Code(c),
-                        (None, Some(s)) => Exit::Signal(s),
-                        (None, None) => Exit::NotRun("no exit status".into()),
-                    };
+            // Reap this child only. Process-wide RUSAGE_CHILDREN would mix concurrent lanes.
+            let mut status = 0;
+            // SAFETY: wait4 fills the status and usage for this live child on success.
+            let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+            let result = unsafe { libc::wait4(pid, &mut status, libc::WNOHANG, &mut usage) };
+            if result == pid {
+                let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+                let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
+                measured(
+                    seconds(usage.ru_utime) + seconds(usage.ru_stime),
+                    (usage.ru_maxrss as u64).saturating_mul(unit),
+                );
+                let status = std::process::ExitStatus::from_raw(status);
+
+                return match (status.code(), status.signal()) {
+                    (Some(c), _) => Exit::Code(c),
+                    (None, Some(s)) => Exit::Signal(s),
+                    (None, None) => Exit::NotRun("no exit status".into()),
+                };
+            }
+            if result < 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
                 }
-                Ok(None) => {}
-                Err(e) => return Exit::NotRun(format!("lost the child: {e}")),
+                return Exit::NotRun(format!("lost the child: {e}"));
             }
             let cancelled = cancelled(spec);
             if let Some(why) = spec.stop_when.iter().find_map(|p| crate::limits::stop_asked(p)) {

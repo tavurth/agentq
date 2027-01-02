@@ -126,9 +126,10 @@ pub fn submit(
         job
     };
     let timings = store.timings();
-    let est = estimate::of(&job, &timings, rules);
+    let history = crate::resources::profile::History::load(store, rules);
+    let est = history.predict(&job, rules).map_or_else(|| estimate::of(&job, &timings, rules), |p| p.estimate());
     let first = crate::priority::Grants::load(store).first(now());
-    let wait = crate::board::all_waits(&store.pending(), rules, &timings, &first, now())
+    let wait = crate::board::ranked_waits(&store.pending(), rules, &timings, &first, now(), &history)
         .get(&job.ticket)
         .copied()
         .unwrap_or(0.0);

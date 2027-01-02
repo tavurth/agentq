@@ -135,5 +135,42 @@ JSON reports include `recommendations` keyed by kind. Compare `declared`,
 `observed_p90` (including eligible ticket count), `recommended` and
 `effective`. A null observation indicates missing samples. Until enough
 samples exist, the recommendation equals the declared cost. Disabling
-`learn` restores declared costs. Learning changes admission decisions only
+`learn` restores declared costs. Learning affects admission, queue order and ETAs
 and never rewrites project settings or alters commands.
+
+## Command history and queue order
+
+With `measure = true` or `learn = true`, the worker keeps the latest 256
+successful, individually attributable tickets in `command_profiles.json`
+in the queue state directory. `agentq resources` shows five recent commands.
+`agentq resources --json` includes the full `command_profiles` array, newest
+first. Each record includes elapsed seconds from first start to completion,
+CPU seconds (user plus system from wait4, including reaped children),
+peak RSS in bytes and the closest earlier ticket with its similarity
+percentage. CPU time can exceed elapsed time on parallel work. Shared
+processes are excluded because their costs cannot be divided reliably.
+
+GPU time is optional. A script or binary with device timestamps can write
+the total GPU seconds as a decimal number to `$AGENTQ_JOB_RESULTS/gpu_seconds`
+(use the project's environment prefix). Missing or invalid times appear as
+unknown. GPU reservations remain explicit.
+
+With `learn = true`, submissions and the board use the median elapsed time
+of up to five best matches, newest first. Matching requires the same kind,
+kind definition, freshness request and, for a generic command, executable.
+Exact arguments score 100%. Otherwise the score is the percentage of
+matching argument positions across the longer list, considering up to 64
+positions. Only hashes of arguments are added to history. A score below
+70% falls back to ordinary timing estimates.
+
+Within an owner and kind priority tier, two exact or three equally close
+similar observations qualify a request for a head start. Shorter elapsed,
+CPU and GPU times earn up to 30 seconds. When GPU time is unavailable for
+a GPU reservation, elapsed time stands in for it only for ranking. A close
+match to the last profiled command in the lane earns up to two more seconds.
+Unknown commands, insufficient history and explicit `--expect` requests
+use a neutral 15 seconds, equal to five seconds of combined work before
+the similarity bonus. After 32 seconds tickets
+take precedence in ticket order within their tier. Existing holds, readiness,
+budgets and exact batching rules still apply. Similarity never authorizes
+sharing a result or stopping a job. Use measurement alone for FIFO ties.
